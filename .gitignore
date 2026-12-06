@@ -1,0 +1,12 @@
+build/
+host/test_core
+host/tapec
+sim/out*/
+*.X/build/
+*.X/dist/
+*.X/debug/
+*.X/nbproject/private/
+*.X/nbproject/Makefile-*
+*.X/nbproject/Package-*
+__pycache__/
+sim/elf/
