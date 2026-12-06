@@ -1,0 +1,18 @@
+   typing: process is
+      variable s : string;
+   begin
+      RB2 <= '0';
+      wait for 300 ms;
+      RB2 <= '1';
+      wait for 100 ms;
+      s := "78 3D 33 2A 28 34 2B 35 29 3B 70 72 69 6E 74 20 78 0D";
+      packetin(s, RCREG, true);
+      wait for 3500 ms;
+      s := "79 3D 36 2A 2B 37 0D";
+      packetin(s, RCREG, true);
+      wait for 500 ms;
+      RB2 <= '0';
+      wait for 100 ms;
+      RB2 <= '1';
+      wait;
+   end process typing;
