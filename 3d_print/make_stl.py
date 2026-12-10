@@ -139,6 +139,9 @@ if __name__ == '__main__':
     sleeves = sleeve_set()
     write_stl('test_plate.stl', plate)
     write_stl('sleeve_set.stl', sleeves)
+    # 每一種套筒各自一個檔案（一個檔案裡只有一個套筒），可以只挑需要的印
+    for i, (d_rod, d_nail) in enumerate(SLEEVE_SET):
+        write_stl('sleeve_%d.stl' % (i + 1), sleeve(d_rod, d_nail, i + 1))
     # 試孔板和套筒組放在同一個檔案裡，一次印完
     b = plate.bounding_box()
     moved = [s.translate((SLEEVE_OD / 2, b[4] + 6 + SLEEVE_OD / 2, 0)) for s in sleeves]
