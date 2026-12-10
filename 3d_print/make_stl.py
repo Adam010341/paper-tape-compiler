@@ -37,6 +37,10 @@ PLATE_HOLES  = [2.4, 2.5, 2.6, 2.7, 2.8, 2.9, 3.0,
 PLATE_T      = 8.0      # 板厚，和釘子端的孔深一樣
 PER_ROW      = 7        # 一排幾個孔
 
+# 試出來合用的孔徑（12/10 實際印出來試過：兩道刻痕的那一種旋得上推桿，釘子也塞得進去）
+FINAL_ROD_HOLE  = 2.9
+FINAL_NAIL_HOLE = 2.8
+
 SEG = 96                # 圓用幾段直線來近似
 
 # ---------------- 以下是畫圖的程式 ----------------
@@ -142,6 +146,8 @@ if __name__ == '__main__':
     # 每一種套筒各自一個檔案（一個檔案裡只有一個套筒），可以只挑需要的印
     for i, (d_rod, d_nail) in enumerate(SLEEVE_SET):
         write_stl('sleeve_%d.stl' % (i + 1), sleeve(d_rod, d_nail, i + 1))
+    # 正式要用的套筒：孔徑是試出來的那一組，外面沒有刻痕，一個檔案只有一個
+    write_stl('sleeve_final.stl', sleeve(FINAL_ROD_HOLE, FINAL_NAIL_HOLE, 0))
     # 試孔板和套筒組放在同一個檔案裡，一次印完
     b = plate.bounding_box()
     moved = [s.translate((SLEEVE_OD / 2, b[4] + 6 + SLEEVE_OD / 2, 0)) for s in sleeves]
