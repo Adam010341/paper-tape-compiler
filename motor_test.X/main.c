@@ -35,7 +35,10 @@
 // ---- 要調的數字 ----
 #define HALFSTEPS_PER_CELL 223  // 一格走幾個半步。量出來不是 55 mm 就改這個，改好的數字抄到正式韌體 board.h 的 FEED_HALFSTEPS_PER_CELL
 #define CELLS    10             // 按一下走幾格
-#define STEP_MS  2              // 每個半步等幾 ms。2 = 每秒 500 個半步，和正式韌體一樣；馬達只抖不轉就加大
+#define STEP_US  1200           // 每個半步等幾微秒，數字越小捲得越快。1200 大約是每秒 800 個半步
+                                //   馬達只抖不轉、或是有時候少走，代表太快了，加大（1500、2000）
+                                //   想再快可以試 1000，這顆馬達在 5 V 下差不多就是極限
+                                //   正式韌體目前是 2000（每秒 500 個半步）
 #define PAUSE_MS 200            // 每走完一格停多久
 #define REVERSE  0              // 馬達轉反了（把紙帶放出去）就改成 1，正式韌體的 FEED_REVERSE 也要跟著改成 1
 
@@ -69,7 +72,7 @@ void main(void) {
                         phase = (phase + 7) % 8;    // 加 7 再取餘數 = 往回一個相位
                     }
                     LATD = stepTable[phase];
-                    __delay_ms(STEP_MS);
+                    __delay_us(STEP_US);
                 }
                 __delay_ms(20);             // 等馬達停穩
                 LATD = 0;                   // 線圈斷電，減速齒輪會把紙帶卡住不會倒退
