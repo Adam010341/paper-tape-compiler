@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# 產生 3D 列印用的 STL 檔：試孔板、套筒、馬達軸的試配片。
+# 產生 3D 列印用的 STL 檔：試孔板、套筒、馬達軸的試配片、捲收軸。
 # 用法：python3 make_stl.py          （需要先 pip install manifold3d numpy matplotlib）
 # 所有尺寸的單位都是 mm。要改尺寸，改下面「可以改的數字」這一段，再重新執行。
 
@@ -47,6 +47,18 @@ SHAFT_D      = 5.0      # 軸的直徑
 SHAFT_FLAT   = 3.0      # 兩個削平面之間的寬度
 SHAFT_HOLES  = [5.0, 5.1, 5.2, 5.3, 5.4, 5.5, 5.6]    # 每個孔的直徑；削平面的寬度跟著放大一樣的量
 SHAFT_PLATE_T = 6.0     # 板厚，和軸上削平那一段的長度一樣
+
+# 捲收軸（取代原本的紙管和兩個軟木塞）。列印時釘子端貼著平台，馬達端的頸部朝上
+SPOOL_OD          = 32.0    # 捲紙帶那一段的外徑。和原本的紙管一樣，所以每格 223 個半步不用改
+SPOOL_LEN         = 86.0    # 捲紙帶那一段的長度，和原本的紙管一樣（紙帶寬 80，兩邊各多 3）
+NECK_OD           = 14.0    # 馬達端頸部的外徑
+NECK_LEN          = 8.0     # 頸部的長度。馬達板離捲紙帶那一段 10，所以頸部的端面離馬達板 2
+SPOOL_SHAFT_HOLE  = 5.2     # 馬達軸孔的直徑。這是先猜的，shaft_test.stl 試出來是幾就改成幾
+SPOOL_SHAFT_DEPTH = 9.0     # 馬達軸孔的深度。比軸露出來的長度深，軸不會頂到底，捲收軸可以前後挪位置
+SPOOL_NAIL_HOLE   = 2.8     # 釘子孔靠外面那一段的直徑（塞緊用，和套筒試出來的一樣）
+SPOOL_NAIL_GRIP   = 12.0    # 塞緊的那一段有多長
+SPOOL_NAIL_CLEAR  = 3.4     # 釘子孔比較裡面那一段的直徑（放鬆，釘子才推得進去）
+SPOOL_NAIL_DEPTH  = 36.0    # 釘子孔的總深度。5 公分的釘子插到底會露出 14
 
 SEG = 96                # 圓用幾段直線來近似
 
@@ -148,6 +160,35 @@ def shaft_plate():
     return plate - Manifold.batch_boolean(cuts, OpType.Add)
 
 
+def spool():
+    # 捲收軸。z = 0 是釘子端（貼著平台），往上是捲紙帶的那一段，最上面是套馬達軸的頸部
+    r = SPOOL_OD / 2
+    rn = NECK_OD / 2
+    h = SPOOL_LEN
+    top = h + NECK_LEN
+    e = 0.6                                 # 外緣的倒角
+    body = revolve([
+        (0, 0), (r - e, 0), (r, e), (r, h - e), (r - e, h),
+        (rn + 2, h), (rn, h + 2),           # 頸部的根部做成斜的，比較不容易斷
+        (rn, top - 0.4), (rn - 0.4, top), (0, top),
+    ])
+    # 釘子孔：從底面往上，先是塞緊的一段，再來是放鬆的一段
+    c = CHAMFER
+    rg = SPOOL_NAIL_HOLE / 2
+    rc = SPOOL_NAIL_CLEAR / 2
+    nail = revolve([
+        (0, -1), (rg + c, -1), (rg + c, 0), (rg, c),
+        (rg, SPOOL_NAIL_GRIP), (rc, SPOOL_NAIL_GRIP + 0.3),
+        (rc, SPOOL_NAIL_DEPTH), (0, SPOOL_NAIL_DEPTH + rc),     # 孔底做成尖的，列印時不用搭橋
+    ])
+    # 馬達軸孔：從頂面往下，孔口有兩層階梯狀的倒角
+    sec = shaft_section(SPOOL_SHAFT_HOLE)
+    shaft = [sec.extrude(SPOOL_SHAFT_DEPTH + 1).translate((0, 0, top - SPOOL_SHAFT_DEPTH))]
+    shaft.append(sec.offset(0.4, JoinType.Round).extrude(1.2).translate((0, 0, top - 0.2)))
+    shaft.append(sec.offset(0.2, JoinType.Round).extrude(0.2).translate((0, 0, top - 0.4)))
+    return body - nail - Manifold.batch_boolean(shaft, OpType.Add)
+
+
 def sleeve_set():
     parts = []
     for i, (d_rod, d_nail) in enumerate(SLEEVE_SET):
@@ -194,3 +235,5 @@ if __name__ == '__main__':
     write_stl('all_in_one.stl', [plate] + moved)
     # 馬達軸的試配片
     write_stl('shaft_test.stl', shaft_plate())
+    # 捲收軸
+    write_stl('spool.stl', spool())
