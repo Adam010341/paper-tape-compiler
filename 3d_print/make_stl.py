@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-# 產生 3D 列印用的 STL 檔：試孔板、套筒。
+# 產生 3D 列印用的 STL 檔：試孔板、套筒、馬達軸的試配片。
 # 用法：python3 make_stl.py          （需要先 pip install manifold3d numpy matplotlib）
 # 所有尺寸的單位都是 mm。要改尺寸，改下面「可以改的數字」這一段，再重新執行。
 
 import struct
 import numpy as np
-from manifold3d import Manifold, CrossSection, OpType
+from manifold3d import Manifold, CrossSection, OpType, JoinType
 from matplotlib.textpath import TextPath
 from matplotlib.font_manager import FontProperties
 
@@ -40,6 +40,13 @@ PER_ROW      = 7        # 一排幾個孔
 # 試出來合用的孔徑（12/10 實際印出來試過：兩道刻痕的那一種旋得上推桿，釘子也塞得進去）
 FINAL_ROD_HOLE  = 2.9
 FINAL_NAIL_HOLE = 2.8
+
+# 馬達軸的試配片（捲收軸要直接套在 28BYJ-48 的軸上，先用這一片試出軸孔要畫多大）
+# 這顆馬達的軸是圓的削掉兩側，下面兩個數字是一般規格書上的值，還沒有用卡尺量過
+SHAFT_D      = 5.0      # 軸的直徑
+SHAFT_FLAT   = 3.0      # 兩個削平面之間的寬度
+SHAFT_HOLES  = [5.0, 5.1, 5.2, 5.3, 5.4, 5.5, 5.6]    # 每個孔的直徑；削平面的寬度跟著放大一樣的量
+SHAFT_PLATE_T = 6.0     # 板厚，和軸上削平那一段的長度一樣
 
 SEG = 96                # 圓用幾段直線來近似
 
@@ -108,6 +115,39 @@ def test_plate():
     return plate - Manifold.batch_boolean(cuts, OpType.Add)
 
 
+def shaft_section(d):
+    # 軸孔的形狀：直徑 d 的圓，兩側削平。削平面之間的寬度比 SHAFT_FLAT 多出 (d - SHAFT_D)
+    flat = SHAFT_FLAT + (d - SHAFT_D)
+    return CrossSection.circle(d / 2, SEG) ^ CrossSection.square((flat, d + 2), center=True)
+
+
+def shaft_hole(d, depth):
+    # 軸孔：上下兩個孔口各有兩層階梯狀的倒角（每層 0.2 mm，和列印的層高一樣）
+    sec = shaft_section(d)
+    parts = [sec.extrude(depth + 2).translate((0, 0, -1))]
+    for k, grow in ((0, 0.4), (1, 0.2)):
+        wide = sec.offset(grow, JoinType.Round).extrude(0.2 + (1 if k == 0 else 0))
+        parts.append(wide.translate((0, 0, 0.2 * k - (1 if k == 0 else 0))))
+        parts.append(wide.translate((0, 0, depth - 0.2 * (k + 1))))
+    return Manifold.batch_boolean(parts, OpType.Add)
+
+
+def shaft_plate():
+    # 馬達軸的試配片：一排軸孔，每個孔下面刻著它的直徑
+    px, py = 11.0, 14.0                     # 每個孔佔的格子大小
+    w = len(SHAFT_HOLES) * px + 2
+    d = py + 2
+    plate = Manifold.cube((w, d, SHAFT_PLATE_T))
+    cuts = []
+    for i, dia in enumerate(SHAFT_HOLES):
+        cx = 1 + px * i + px / 2
+        cy = d - 1 - 4.5
+        cuts.append(shaft_hole(dia, SHAFT_PLATE_T).translate((cx, cy, 0)))
+        label, lw = text('%.1f' % dia, 3.6)
+        cuts.append(label.extrude(1.0).translate((cx - lw / 2, cy - 9.0, SHAFT_PLATE_T - 0.6)))
+    return plate - Manifold.batch_boolean(cuts, OpType.Add)
+
+
 def sleeve_set():
     parts = []
     for i, (d_rod, d_nail) in enumerate(SLEEVE_SET):
@@ -152,3 +192,5 @@ if __name__ == '__main__':
     b = plate.bounding_box()
     moved = [s.translate((SLEEVE_OD / 2, b[4] + 6 + SLEEVE_OD / 2, 0)) for s in sleeves]
     write_stl('all_in_one.stl', [plate] + moved)
+    # 馬達軸的試配片
+    write_stl('shaft_test.stl', shaft_plate())
