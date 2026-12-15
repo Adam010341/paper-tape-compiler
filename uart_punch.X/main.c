@@ -11,6 +11,9 @@
 // 打錯可以按 Backspace 刪掉。輸入 0 和 1 以外的字會被忽略，超過 5 個也會被忽略。
 // 打孔的時候輸入的字會被丟掉，要等終端機再出現提示才能輸入下一組。
 //
+// 只捲紙、不打孔：先打 f，再打要捲幾毫米（最多 3 位數，1 到 999），按 Enter。
+//   例如 f90 + Enter → 馬達捲 90 mm（9 公分），電磁鐵完全不動。用來把紙帶拉到想要的位置。
+//
 // 接線（和正式的編譯機一樣）：
 //   PIC 第 17 腳（RC2）→ 電磁鐵 0 的 ULN2003 板的四個輸入（IN1–IN4 併在一起）
 //   PIC 第 16 腳（RC1）→ 電磁鐵 1 的 ULN2003 板的四個輸入（IN1–IN4 併在一起）
@@ -48,7 +51,10 @@
 #define HOLE_HALFSTEPS 3649     // 洞和洞之間馬達走幾個半步。9 公分 ÷（捲收軸直徑 32 mm × 3.1416）× 4076 = 3649
                                 //   量出來不是 9 公分，就改成 3649 × 90 ÷ 量到的毫米數
 #define STEP_US    2000         // 每個半步等幾微秒，2000 = 每秒 500 個半步。捲 9 公分約 7.3 秒
+#define HOLE_MM    90           // HOLE_HALFSTEPS 對應幾毫米。只捲紙的指令用這兩個數字換算，改了洞距要一起改
 #define REVERSE    0            // 馬達轉反了（把紙帶放出去）就改成 1
+
+#define PROMPT "Type up to 5 bits (0 or 1) + Enter to punch, or f + mm (e.g. f90) + Enter to feed only: "
 
 // 半步的八個相位，高 4 位元對應 RD7–RD4（IN4–IN1）
 unsigned char stepTable[8] = {0x10, 0x30, 0x20, 0x60, 0x40, 0xC0, 0x80, 0x90};
@@ -60,6 +66,11 @@ int i = 0;              // 現在打第幾個洞
 int hit = 0;            // 這個洞打到第幾下
 int step = 0;
 int phase = 0;          // 馬達現在在第幾個相位（0–7）
+int feedMode = 0;       // 1 = 打了 f，接下來輸入的是要捲幾毫米
+int feedMm = 0;         // 要捲幾毫米
+int digits = 0;         // 毫米已經輸入了幾位數
+long feedSteps = 0;     // 要捲幾個半步（999 mm 會超過 int 的範圍，所以用 long）
+long n = 0;
 
 void UART_Write(char data) {
     while (TXSTAbits.TRMT == 0);    // 等上一個字送完
@@ -93,7 +104,7 @@ void main(void) {
     RCSTAbits.CREN = 1;     // 打開接收
 
     UART_Write_Text("\r\nPaper tape puncher ready.\r\n");
-    UART_Write_Text("Type up to 5 bits (0 or 1), then press Enter: ");
+    UART_Write_Text(PROMPT);
 
     while (1) {
         if (RCSTAbits.OERR == 1) {          // 接收緩衝區滿了（字來得太快），重新打開接收才能繼續收
@@ -103,7 +114,56 @@ void main(void) {
         if (PIR1bits.RCIF == 1) {           // 收到一個字
             c = RCREG;
 
-            if ((c == '0' || c == '1') && count < BITS_MAX) {
+            if (feedMode == 0 && count == 0 && (c == 'f' || c == 'F')) {
+                // ---- 一開始就打 f：改成輸入要捲幾毫米 ----
+                feedMode = 1;
+                feedMm = 0;
+                digits = 0;
+                UART_Write('f');
+            } else if (feedMode == 1) {
+                if (c >= '0' && c <= '9' && digits < 3) {
+                    feedMm = feedMm * 10 + (c - '0');
+                    digits++;
+                    UART_Write(c);
+                } else if (c == 8 || c == 127) {
+                    if (digits > 0) {
+                        digits--;                   // 刪掉最後一位數
+                        feedMm = feedMm / 10;
+                    } else {
+                        feedMode = 0;               // 連 f 也刪掉，回到輸入 0 和 1
+                    }
+                    UART_Write_Text("\b \b");
+                } else if ((c == '\r' || c == '\n') && feedMm > 0) {
+                    // ---- 按了 Enter：只捲紙，電磁鐵不動 ----
+                    UART_Write_Text(" mm\r\nfeeding... ");
+                    feedSteps = (long)feedMm * HOLE_HALFSTEPS / HOLE_MM;
+                    for (n = 0; n < feedSteps; n++) {
+                        if (REVERSE == 0) {
+                            phase = (phase + 1) % 8;
+                        } else {
+                            phase = (phase + 7) % 8;
+                        }
+                        LATD = stepTable[phase];
+                        __delay_us(STEP_US);
+                    }
+                    __delay_ms(20);                 // 等馬達停穩
+                    LATD = 0;                       // 線圈斷電
+                    UART_Write_Text("done\r\n\r\n");
+                    feedMode = 0;
+                    feedMm = 0;
+                    digits = 0;
+
+                    // 捲紙的時候使用者打的字全部丟掉
+                    if (RCSTAbits.OERR == 1) {
+                        RCSTAbits.CREN = 0;
+                        RCSTAbits.CREN = 1;
+                    }
+                    while (PIR1bits.RCIF == 1) {
+                        c = RCREG;
+                    }
+                    UART_Write_Text(PROMPT);
+                }
+            } else if ((c == '0' || c == '1') && count < BITS_MAX) {
                 bits[count] = c - '0';
                 count++;
                 UART_Write(c);              // 回顯，讓使用者看到自己打了什麼
@@ -159,7 +219,7 @@ void main(void) {
                 while (PIR1bits.RCIF == 1) {
                     c = RCREG;
                 }
-                UART_Write_Text("Type up to 5 bits (0 or 1), then press Enter: ");
+                UART_Write_Text(PROMPT);
             }
         }
     }
