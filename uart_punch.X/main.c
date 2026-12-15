@@ -1,4 +1,4 @@
-// 用 UART 控制打孔：在電腦的終端機輸入最多 5 個 0 或 1，按 Enter，PIC 就把它們依序打在紙帶上
+// 用 UART 控制打孔：在電腦的終端機輸入一串 0 和 1，按 Enter，PIC 就把它們依序打在紙帶上。輸入幾個就打幾個洞
 //
 // 每個數字打一個洞：
 //   0 → 打在電磁鐵 0 那條軌道（RC2）
@@ -14,7 +14,7 @@
 //
 // 終端機的設定：9600 baud、8 個資料位元、沒有同位元、1 個停止位元（9600 8N1），不要流量控制。
 //   Linux 可以用：picocom -b 9600 /dev/ttyUSB0
-// 打錯可以按 Backspace 刪掉。輸入 0 和 1 以外的字會被忽略，超過 5 個也會被忽略。
+// 打錯可以按 Backspace 刪掉。輸入 0 和 1 以外的字會被忽略。一次最多 BITS_MAX 個，超過的會被忽略。
 // 打孔的時候輸入的字會被丟掉，要等終端機再出現提示才能輸入下一組。
 //
 // 只捲紙、不打孔：先打 f，再打要捲幾毫米（最多 3 位數，1 到 999），按 Enter。
@@ -51,7 +51,7 @@
 #define _XTAL_FREQ 8000000
 
 // ---- 要調的數字 ----
-#define BITS_MAX   5            // 一次最多輸入幾個數字
+#define BITS_MAX   100          // 一次最多輸入幾個數字。只是記憶體的上限，輸入幾個就打幾個洞
 #define HITS       4            // 每個洞打幾下
 #define PUNCH_MS   50           // 每一下電磁鐵通電幾 ms。刺不穿就加大，不要超過 100
 #define DEFAULT_MM 90           // 開機設定直接按 Enter 時的洞距（毫米）
@@ -65,7 +65,7 @@
 #define STEP_US    2000         // 每個半步等幾微秒，2000 = 每秒 500 個半步。捲 9 公分約 7.3 秒
 #define REVERSE    0            // 馬達轉反了（把紙帶放出去）就改成 1
 
-#define PROMPT "Type up to 5 bits (0 or 1) + Enter to punch, or f + mm (e.g. f90) + Enter to feed only: "
+#define PROMPT "Type bits (0 or 1) + Enter to punch, or f + mm (e.g. f90) + Enter to feed only: "
 
 // 半步的八個相位，高 4 位元對應 RD7–RD4（IN4–IN1）
 unsigned char stepTable[8] = {0x10, 0x30, 0x20, 0x60, 0x40, 0xC0, 0x80, 0x90};
@@ -281,11 +281,8 @@ void main(void) {
                 // ---- 按了 Enter：開始打孔 ----
                 UART_Write_Text("\r\n");
                 for (i = 0; i < count; i++) {
-                    UART_Write_Text("Hole ");
-                    UART_Write('1' + i);
-                    UART_Write_Text(" = ");
-                    UART_Write('0' + bits[i]);
-                    UART_Write_Text(": punching... ");
+                    sprintf(buf, "Hole %d/%d = %d: punching... ", i + 1, count, bits[i]);
+                    UART_Write_Text(buf);
 
                     // 打 4 下
                     for (hit = 0; hit < HITS; hit++) {
