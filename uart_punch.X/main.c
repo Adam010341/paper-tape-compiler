@@ -30,7 +30,7 @@
 //   PIC 第 18 腳（RC3，SCL）→ LCD 的 I2C 轉接板的 SCL；第 23 腳（RC4，SDA）→ 轉接板的 SDA；轉接板 VCC 接 5 V、GND 接 GND
 //   USB 轉 TTL、12 V、馬達板的 GND 都要和 PIC 的 GND 接在一起
 //
-// 音效（兩腳無源蜂鳴器，接 RC0）：馬達捲紙的時候，每 0.5 秒「嘟」一聲（約 500 Hz）。打孔的時候不響。
+// 音效（兩腳無源蜂鳴器，接 RC0）：馬達捲紙的時候，每 0.5 秒「嗶」一聲（約 2 kHz）。打孔的時候不響。
 //
 // LCD（1602 加 I2C 轉接板）：顯示開機設定、輸入的 bit、現在打到第幾個洞、在打孔還是捲紙、完成。
 //   LCD 沒接或位址不對，終端機會印出提示，打孔和捲紙照常運作。
@@ -75,6 +75,8 @@
 #define BUZ_OFF    0            // 蜂鳴器不響的時候 RC0 停在低電位，蜂鳴器才不會一直通電（兩腳蜂鳴器串電阻的接法用 0）
 #define BEEP_EVERY 250          // 捲紙時每走幾個半步嘟一聲（250 個半步 = 0.5 秒）
 #define BEEP_LEN   40           // 每一聲嘟持續幾個半步（40 個半步 = 80 ms）
+#define BEEP_HALF_US 250        // 嘟聲的半個週期幾微秒：250 = 2 kHz，200 = 2.5 kHz。蜂鳴器在 2–2.7 kHz 最大聲
+                                //   STEP_US ÷ BEEP_HALF_US 要是偶數（2000 ÷ 250 = 8），嘟完腳才會回到低電位
 // LCD 轉接板的 I2C 位址：晶片印 PCF8574T 是 0x27，印 PCF8574AT 是 0x3F。開機時兩個都試，用回應的那一個
 
 #define PROMPT "Type bits (0 or 1) + Enter to punch, or f + mm (e.g. f90) + Enter to feed only: "
@@ -425,10 +427,10 @@ void main(void) {
                         }
                         LATD = stepTable[phase];
                         if (beepCount < BEEP_LEN) {
-                            LATC ^= 0x01;           // 蜂鳴器腳反相兩次 = 一個週期，約 500 Hz
-                            __delay_us(STEP_US / 2);
-                            LATC ^= 0x01;
-                            __delay_us(STEP_US / 2);
+                            for (t = 0; t < STEP_US / BEEP_HALF_US; t++) {  // 一個半步的時間裡反相 8 次 = 4 個週期，約 2 kHz
+                                LATC ^= 0x01;
+                                __delay_us(BEEP_HALF_US);
+                            }
                         } else {
                             __delay_us(STEP_US);
                         }
@@ -511,10 +513,10 @@ void main(void) {
                         }
                         LATD = stepTable[phase];
                         if (beepCount < BEEP_LEN) {
-                            LATC ^= 0x01;           // 蜂鳴器腳反相兩次 = 一個週期，約 500 Hz
-                            __delay_us(STEP_US / 2);
-                            LATC ^= 0x01;
-                            __delay_us(STEP_US / 2);
+                            for (t = 0; t < STEP_US / BEEP_HALF_US; t++) {  // 一個半步的時間裡反相 8 次 = 4 個週期，約 2 kHz
+                                LATC ^= 0x01;
+                                __delay_us(BEEP_HALF_US);
+                            }
                         } else {
                             __delay_us(STEP_US);
                         }
@@ -544,10 +546,10 @@ void main(void) {
                         }
                         LATD = stepTable[phase];
                         if (beepCount < BEEP_LEN) {
-                            LATC ^= 0x01;           // 蜂鳴器腳反相兩次 = 一個週期，約 500 Hz
-                            __delay_us(STEP_US / 2);
-                            LATC ^= 0x01;
-                            __delay_us(STEP_US / 2);
+                            for (t = 0; t < STEP_US / BEEP_HALF_US; t++) {  // 一個半步的時間裡反相 8 次 = 4 個週期，約 2 kHz
+                                LATC ^= 0x01;
+                                __delay_us(BEEP_HALF_US);
+                            }
                         } else {
                             __delay_us(STEP_US);
                         }
