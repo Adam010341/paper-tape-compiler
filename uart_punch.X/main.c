@@ -26,11 +26,12 @@
 //   RD4、RD5、RD6、RD7 → 捲收馬達的 ULN2003 板的 IN1、IN2、IN3、IN4，這塊板子的電源接 5 V
 //   PIC 第 25 腳（RC6，TX）→ USB 轉 TTL 的 RXD
 //   PIC 第 26 腳（RC7，RX）→ USB 轉 TTL 的 TXD
-//   PIC 第 15 腳（RC0）→ 270 Ω → 兩腳無源蜂鳴器的長腳（＋），蜂鳴器的短腳（−）接 GND
+//   蜂鳴器（建議和紙帶電腦一樣用 NPN 電晶體，比較大聲）：RC0（第 15 腳）→ 1 kΩ → 電晶體 B，E 接 GND，C 接蜂鳴器短腳，蜂鳴器長腳接 5 V
+//     沒有電晶體的話：RC0 → 270 Ω → 蜂鳴器長腳，短腳接 GND（會比較小聲）
 //   PIC 第 18 腳（RC3，SCL）→ LCD 的 I2C 轉接板的 SCL；第 23 腳（RC4，SDA）→ 轉接板的 SDA；轉接板 VCC 接 5 V、GND 接 GND
 //   USB 轉 TTL、12 V、馬達板的 GND 都要和 PIC 的 GND 接在一起
 //
-// 音效（兩腳無源蜂鳴器，接 RC0）：馬達捲紙的時候，每 0.5 秒「嗶」一聲（約 2 kHz）。打孔的時候不響。
+// 音效（兩腳有源蜂鳴器，接 RC0，和紙帶電腦用的同一種）：馬達捲紙的時候，每 0.5 秒「嗶」一聲。打孔的時候不響。
 //
 // LCD（1602 加 I2C 轉接板）：顯示開機設定、輸入的 bit、現在打到第幾個洞、在打孔還是捲紙、完成。
 //   LCD 沒接或位址不對，終端機會印出提示，打孔和捲紙照常運作。
@@ -72,6 +73,8 @@
 #define PAST_MM    10           // 最後一個洞要捲到超過偵測的位置多少毫米，確定整個洞都通過了
 #define STEP_US    2000         // 每個半步等幾微秒，2000 = 每秒 500 個半步。捲 9 公分約 7.3 秒
 #define REVERSE    0            // 馬達轉反了（把紙帶放出去）就改成 1
+#define BUZ_ACTIVE 1            // 1 = 有源蜂鳴器（通電就自己響，程式只要把腳拉高，我們用的是這種）；0 = 無源蜂鳴器（程式發 2 kHz）
+                                //   分辨方法：接 5 V 一直通電，會一直「嗶——」的是有源，只「喀」一聲的是無源
 #define BUZ_OFF    0            // 蜂鳴器不響的時候 RC0 停在低電位，蜂鳴器才不會一直通電（兩腳蜂鳴器串電阻的接法用 0）
 #define BEEP_EVERY 250          // 捲紙時每走幾個半步嘟一聲（250 個半步 = 0.5 秒）
 #define BEEP_LEN   40           // 每一聲嘟持續幾個半步（40 個半步 = 80 ms）
@@ -426,12 +429,16 @@ void main(void) {
                             phase = (phase + 7) % 8;
                         }
                         LATD = stepTable[phase];
-                        if (beepCount < BEEP_LEN) {
-                            for (t = 0; t < STEP_US / BEEP_HALF_US; t++) {  // 一個半步的時間裡反相 8 次 = 4 個週期，約 2 kHz
+                        if (beepCount < BEEP_LEN && BUZ_ACTIVE == 1) {
+                            LATCbits.LATC0 = 1;     // 有源蜂鳴器：通電就自己響
+                            __delay_us(STEP_US);
+                        } else if (beepCount < BEEP_LEN) {
+                            for (t = 0; t < STEP_US / BEEP_HALF_US; t++) {  // 無源：一個半步的時間裡反相 8 次 = 4 個週期，約 2 kHz
                                 LATC ^= 0x01;
                                 __delay_us(BEEP_HALF_US);
                             }
                         } else {
+                            LATCbits.LATC0 = BUZ_OFF;   // 這一聲結束，蜂鳴器斷電
                             __delay_us(STEP_US);
                         }
                         beepCount++;
@@ -441,6 +448,7 @@ void main(void) {
                     }
                     __delay_ms(20);                 // 等馬達停穩
                     LATD = 0;                       // 線圈斷電
+                    LATCbits.LATC0 = BUZ_OFF;       // 蜂鳴器也停
                     UART_Write_Text("done\r\n\r\n");
                     sprintf(lcdBuf, "Ready %dmm %d/s", holeMm, hz);
                     LCD_Line(0, lcdBuf);
@@ -512,12 +520,16 @@ void main(void) {
                             phase = (phase + 7) % 8;    // 加 7 再取餘數 = 往回一個相位
                         }
                         LATD = stepTable[phase];
-                        if (beepCount < BEEP_LEN) {
-                            for (t = 0; t < STEP_US / BEEP_HALF_US; t++) {  // 一個半步的時間裡反相 8 次 = 4 個週期，約 2 kHz
+                        if (beepCount < BEEP_LEN && BUZ_ACTIVE == 1) {
+                            LATCbits.LATC0 = 1;     // 有源蜂鳴器：通電就自己響
+                            __delay_us(STEP_US);
+                        } else if (beepCount < BEEP_LEN) {
+                            for (t = 0; t < STEP_US / BEEP_HALF_US; t++) {  // 無源：一個半步的時間裡反相 8 次 = 4 個週期，約 2 kHz
                                 LATC ^= 0x01;
                                 __delay_us(BEEP_HALF_US);
                             }
                         } else {
+                            LATCbits.LATC0 = BUZ_OFF;   // 這一聲結束，蜂鳴器斷電
                             __delay_us(STEP_US);
                         }
                         beepCount++;
@@ -527,6 +539,7 @@ void main(void) {
                     }
                     __delay_ms(20);                 // 等馬達停穩
                     LATD = 0;                       // 線圈斷電，馬達才不會發燙
+                    LATCbits.LATC0 = BUZ_OFF;       // 蜂鳴器也停
                     UART_Write_Text("done\r\n");
                 }
 
@@ -545,12 +558,16 @@ void main(void) {
                             phase = (phase + 7) % 8;
                         }
                         LATD = stepTable[phase];
-                        if (beepCount < BEEP_LEN) {
-                            for (t = 0; t < STEP_US / BEEP_HALF_US; t++) {  // 一個半步的時間裡反相 8 次 = 4 個週期，約 2 kHz
+                        if (beepCount < BEEP_LEN && BUZ_ACTIVE == 1) {
+                            LATCbits.LATC0 = 1;     // 有源蜂鳴器：通電就自己響
+                            __delay_us(STEP_US);
+                        } else if (beepCount < BEEP_LEN) {
+                            for (t = 0; t < STEP_US / BEEP_HALF_US; t++) {  // 無源：一個半步的時間裡反相 8 次 = 4 個週期，約 2 kHz
                                 LATC ^= 0x01;
                                 __delay_us(BEEP_HALF_US);
                             }
                         } else {
+                            LATCbits.LATC0 = BUZ_OFF;   // 這一聲結束，蜂鳴器斷電
                             __delay_us(STEP_US);
                         }
                         beepCount++;
@@ -560,6 +577,7 @@ void main(void) {
                     }
                     __delay_ms(20);
                     LATD = 0;
+                    LATCbits.LATC0 = BUZ_OFF;
                     UART_Write_Text("done\r\n");
                 }
                 UART_Write_Text("All done.\r\n\r\n");
