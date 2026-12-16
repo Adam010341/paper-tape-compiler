@@ -511,6 +511,11 @@ void main(void) {
             __delay_ms(30);
             while (!PORTBbits.RB0 || !PORTBbits.RB2) { }
             printf("\r\n(reset: re-measure paper)\r\n");
+            PIE1bits.TMR2IE = 0;            // 先停中斷，嗶兩聲讓人知道按到了（和隊友 pic2_tape4 一樣）
+            snd = 0;
+            LATCbits.LATC2 = 1; __delay_ms(60); LATCbits.LATC2 = 0;
+            __delay_ms(60);
+            LATCbits.LATC2 = 1; __delay_ms(60); LATCbits.LATC2 = 0;
             measurePaper();
             nbits = 0;
             showingResult = 0;
