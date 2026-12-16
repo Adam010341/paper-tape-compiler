@@ -26,7 +26,10 @@
 //   RD4、RD5、RD6、RD7 → 捲收馬達的 ULN2003 板的 IN1、IN2、IN3、IN4，這塊板子的電源接 5 V
 //   PIC 第 25 腳（RC6，TX）→ USB 轉 TTL 的 RXD
 //   PIC 第 26 腳（RC7，RX）→ USB 轉 TTL 的 TXD
+//   PIC 第 15 腳（RC0）→ 無源蜂鳴器模組的 I/O（有的寫 S 或 SIG），模組的 VCC 接 5 V、GND 接 GND
 //   USB 轉 TTL、12 V、馬達板的 GND 都要和 PIC 的 GND 接在一起
+//
+// 音效（無源蜂鳴器模組，訊號腳接 RC0）：馬達捲紙的時候，每 0.5 秒「嘟」一聲（約 500 Hz）。打孔的時候不響。
 //
 // 注意：電磁鐵通電的那一瞬間不要按 Debug 的暫停，程式停住電磁鐵會一直通電，幾分鐘就燒掉。
 //       要暫停或改接線之前，先把 12 V 的開關關掉。
@@ -64,6 +67,10 @@
 #define PAST_MM    10           // 最後一個洞要捲到超過偵測的位置多少毫米，確定整個洞都通過了
 #define STEP_US    2000         // 每個半步等幾微秒，2000 = 每秒 500 個半步。捲 9 公分約 7.3 秒
 #define REVERSE    0            // 馬達轉反了（把紙帶放出去）就改成 1
+#define BUZ_OFF    1            // 蜂鳴器不響的時候 RC0 停在哪個電位。模組上的電晶體是 9012 或 8550（低電位觸發）用 1；
+                                //   是 9013、8050，或模組上沒有電晶體，用 0。設錯了一樣會響，但不響的時候模組會一直通電發燙
+#define BEEP_EVERY 250          // 捲紙時每走幾個半步嘟一聲（250 個半步 = 0.5 秒）
+#define BEEP_LEN   40           // 每一聲嘟持續幾個半步（40 個半步 = 80 ms）
 
 #define PROMPT "Type bits (0 or 1) + Enter to punch, or f + mm (e.g. f90) + Enter to feed only: "
 
@@ -90,6 +97,7 @@ int t = 0;
 long holeSteps = 0;     // 一個洞距要走幾個半步
 int extraMm = 0;        // 打完之後還要多捲幾毫米，最後一個洞才會通過偵測器
 char buf[48];           // sprintf 用
+int beepCount = 0;      // 捲紙的時候數半步，決定什麼時候嘟一聲
 
 void UART_Write(char data) {
     while (TXSTAbits.TRMT == 0);    // 等上一個字送完
@@ -108,7 +116,8 @@ void main(void) {
     ADCON1 = 0x0F;          // 全部的腳都當數位腳
 
     LATC = 0;               // 先把輸出設成 0 再改成輸出，電磁鐵才不會在開機時動一下
-    TRISC = 0xF9;           // RC2、RC1 輸出（電磁鐵）；RC7、RC6 設成 1，交給 UART 控制
+    LATCbits.LATC0 = BUZ_OFF;   // 蜂鳴器先停在不響的電位
+    TRISC = 0xF8;           // RC2、RC1 輸出（電磁鐵），RC0 輸出（蜂鳴器）；RC7、RC6 設成 1，交給 UART 控制
     LATD = 0;
     TRISD = 0x0F;           // RD4–RD7 輸出（馬達）
 
@@ -244,6 +253,7 @@ void main(void) {
                     // ---- 按了 Enter：只捲紙，電磁鐵不動 ----
                     UART_Write_Text(" mm\r\nfeeding... ");
                     feedSteps = (long)feedMm * CAL_HALFSTEPS / CAL_MM;
+                    beepCount = 0;
                     for (n = 0; n < feedSteps; n++) {
                         if (REVERSE == 0) {
                             phase = (phase + 1) % 8;
@@ -251,7 +261,18 @@ void main(void) {
                             phase = (phase + 7) % 8;
                         }
                         LATD = stepTable[phase];
-                        __delay_us(STEP_US);
+                        if (beepCount < BEEP_LEN) {
+                            LATC ^= 0x01;           // 蜂鳴器腳反相兩次 = 一個週期，約 500 Hz
+                            __delay_us(STEP_US / 2);
+                            LATC ^= 0x01;
+                            __delay_us(STEP_US / 2);
+                        } else {
+                            __delay_us(STEP_US);
+                        }
+                        beepCount++;
+                        if (beepCount >= BEEP_EVERY) {
+                            beepCount = 0;
+                        }
                     }
                     __delay_ms(20);                 // 等馬達停穩
                     LATD = 0;                       // 線圈斷電
@@ -301,6 +322,7 @@ void main(void) {
 
                     // 捲一個洞距
                     UART_Write_Text("feeding... ");
+                    beepCount = 0;
                     for (n = 0; n < holeSteps; n++) {
                         if (REVERSE == 0) {
                             phase = (phase + 1) % 8;
@@ -308,7 +330,18 @@ void main(void) {
                             phase = (phase + 7) % 8;    // 加 7 再取餘數 = 往回一個相位
                         }
                         LATD = stepTable[phase];
-                        __delay_us(STEP_US);
+                        if (beepCount < BEEP_LEN) {
+                            LATC ^= 0x01;           // 蜂鳴器腳反相兩次 = 一個週期，約 500 Hz
+                            __delay_us(STEP_US / 2);
+                            LATC ^= 0x01;
+                            __delay_us(STEP_US / 2);
+                        } else {
+                            __delay_us(STEP_US);
+                        }
+                        beepCount++;
+                        if (beepCount >= BEEP_EVERY) {
+                            beepCount = 0;
+                        }
                     }
                     __delay_ms(20);                 // 等馬達停穩
                     LATD = 0;                       // 線圈斷電，馬達才不會發燙
@@ -320,6 +353,7 @@ void main(void) {
                 if (extraMm > 0) {
                     UART_Write_Text("Feeding the last hole past the reader... ");
                     feedSteps = (long)extraMm * CAL_HALFSTEPS / CAL_MM;
+                    beepCount = 0;
                     for (n = 0; n < feedSteps; n++) {
                         if (REVERSE == 0) {
                             phase = (phase + 1) % 8;
@@ -327,7 +361,18 @@ void main(void) {
                             phase = (phase + 7) % 8;
                         }
                         LATD = stepTable[phase];
-                        __delay_us(STEP_US);
+                        if (beepCount < BEEP_LEN) {
+                            LATC ^= 0x01;           // 蜂鳴器腳反相兩次 = 一個週期，約 500 Hz
+                            __delay_us(STEP_US / 2);
+                            LATC ^= 0x01;
+                            __delay_us(STEP_US / 2);
+                        } else {
+                            __delay_us(STEP_US);
+                        }
+                        beepCount++;
+                        if (beepCount >= BEEP_EVERY) {
+                            beepCount = 0;
+                        }
                     }
                     __delay_ms(20);
                     LATD = 0;
