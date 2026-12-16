@@ -17,6 +17,10 @@
 // 打錯可以按 Backspace 刪掉。輸入 0 和 1 以外的字會被忽略。一次最多 BITS_MAX 個，超過的會被忽略。
 // 打孔的時候輸入的字會被丟掉，要等終端機再出現提示才能輸入下一組。
 //
+// 文字指令（12 bit 指令格式，規格見 repo 最上層的 tape12_format.md）：
+//   打 print 65、servo 90、led 165、add 3 5、sub 9 4、mul 7 6、beep 3、msg 0 再按 Enter，
+//   編譯機會把它轉成 12 個 bit（3 bit 功能 + 8 bit 參數 + 1 bit 同位檢查）再打孔。打 help 會列出所有指令。
+//
 // 只捲紙、不打孔：先打 f，再打要捲幾毫米（最多 3 位數，1 到 999），按 Enter。
 //   例如 f90 + Enter → 馬達捲 90 mm（9 公分），電磁鐵完全不動。用來把紙帶拉到想要的位置。
 //
@@ -58,6 +62,7 @@
 
 #include <xc.h>
 #include <stdio.h>              // 用 sprintf 把設定的數字變成文字
+#include <string.h>             // 用 strcmp 比對指令名稱
 #define _XTAL_FREQ 8000000
 
 // ---- 要調的數字 ----
@@ -83,7 +88,7 @@
                                 //   STEP_US ÷ BEEP_HALF_US 要是偶數（2000 ÷ 250 = 8），嘟完腳才會回到低電位
 // LCD 轉接板的 I2C 位址：晶片印 PCF8574T 是 0x27，印 PCF8574AT 是 0x3F。開機時兩個都試，用回應的那一個
 
-#define PROMPT "Type bits (0 or 1) + Enter to punch, or f + mm (e.g. f90) + Enter to feed only: "
+#define PROMPT "Type a command (e.g. add 3 5, help), raw bits (0/1), or f + mm, then Enter: "
 
 // 半步的八個相位，高 4 位元對應 RD7–RD4（IN4–IN1）
 unsigned char stepTable[8] = {0x10, 0x30, 0x20, 0x60, 0x40, 0xC0, 0x80, 0x90};
@@ -114,6 +119,16 @@ int lcdOk = 1;          // 0 = I2C 一直沒有完成（SDA、SCL 沒接好）�
 unsigned int waitCount = 0;
 char lcdBuf[24];        // LCD 一行 16 個字（留長一點，sprintf 超過 16 個字也不會寫出界，LCD_Line 只顯示前 16 個）
 int k = 0;
+int cmdMode = 0;        // 1 = 正在輸入文字指令（第一個字是英文字母）
+char lineBuf[24];       // 輸入中的文字指令
+int lineLen = 0;
+int doPunch = 0;        // 1 = bits[] 準備好了，開始打孔
+char word[8];           // 指令名稱
+int num[2];             // 指令後面的數字
+int nNum = 0;           // 指令後面有幾個數字
+int op = 0;             // 3 bit 功能碼
+int arg = 0;            // 8 bit 參數
+int parity = 0;
 
 void UART_Write(char data) {
     while (TXSTAbits.TRMT == 0);    // 等上一個字送完
@@ -208,6 +223,134 @@ void LCD_ShowBits(void) {
     }
     lcdBuf[5 + j] = 0;
     LCD_Line(1, lcdBuf);
+}
+
+// 印出所有文字指令
+void Show_Help(void) {
+    UART_Write_Text("\r\nCommands (12 bits = 3-bit function + 8-bit argument + 1 parity bit):\r\n");
+    UART_Write_Text("  print N   000  show number N (0-255)\r\n");
+    UART_Write_Text("  servo N   001  turn the servo to N degrees (0-180)\r\n");
+    UART_Write_Text("  led N     010  LED pattern N (0-255, one LED per bit)\r\n");
+    UART_Write_Text("  add A B   011  A+B (A, B = 0-15)\r\n");
+    UART_Write_Text("  sub A B   100  A-B (A, B = 0-15)\r\n");
+    UART_Write_Text("  mul A B   101  A*B (A, B = 0-15)\r\n");
+    UART_Write_Text("  beep N    110  beep N times (1-10)\r\n");
+    UART_Write_Text("  msg N     111  show message N (0-7)\r\n");
+}
+
+// 把 lineBuf 裡的文字指令翻成 12 個 bit 放進 bits[]，count 設成 12。
+// 成功回傳 1；看不懂或數字超出範圍就印出原因，回傳 0。
+int Assemble(void) {
+    int p = 0;
+    int w = 0;
+    int v = 0;
+    char ch;
+
+    // 1. 指令名稱：開頭的英文字母，轉成小寫
+    while (p < lineLen && lineBuf[p] == ' ') {
+        p++;
+    }
+    while (p < lineLen && ((lineBuf[p] >= 'a' && lineBuf[p] <= 'z') || (lineBuf[p] >= 'A' && lineBuf[p] <= 'Z') || lineBuf[p] == '?')) {
+        ch = lineBuf[p];
+        if (ch >= 'A' && ch <= 'Z') {
+            ch = ch + 32;
+        }
+        if (w < 7) {
+            word[w] = ch;
+            w++;
+        }
+        p++;
+    }
+    word[w] = 0;
+
+    // 2. 後面的數字，用空白或逗號隔開
+    nNum = 0;
+    while (p < lineLen) {
+        ch = lineBuf[p];
+        if (ch == ' ' || ch == ',') {
+            p++;
+        } else if (ch >= '0' && ch <= '9') {
+            v = 0;
+            while (p < lineLen && lineBuf[p] >= '0' && lineBuf[p] <= '9') {
+                if (v < 1000) {
+                    v = v * 10 + (lineBuf[p] - '0');
+                }
+                p++;
+            }
+            if (nNum < 2) {
+                num[nNum] = v;
+            }
+            nNum++;
+        } else {
+            UART_Write_Text("Only numbers can follow the command.\r\n");
+            return 0;
+        }
+    }
+
+    // 3. 查指令，決定功能碼和參數
+    if (strcmp(word, "help") == 0 || strcmp(word, "?") == 0) {
+        Show_Help();
+        return 0;
+    } else if (strcmp(word, "print") == 0 || strcmp(word, "servo") == 0 || strcmp(word, "led") == 0
+               || strcmp(word, "beep") == 0 || strcmp(word, "msg") == 0) {
+        if (nNum != 1) {
+            UART_Write_Text("This command needs one number, e.g. print 65\r\n");
+            return 0;
+        }
+        arg = num[0];
+        if (strcmp(word, "print") == 0) {
+            op = 0;
+            if (arg > 255) { UART_Write_Text("print: N must be 0-255\r\n"); return 0; }
+        } else if (strcmp(word, "servo") == 0) {
+            op = 1;
+            if (arg > 180) { UART_Write_Text("servo: N must be 0-180\r\n"); return 0; }
+        } else if (strcmp(word, "led") == 0) {
+            op = 2;
+            if (arg > 255) { UART_Write_Text("led: N must be 0-255\r\n"); return 0; }
+        } else if (strcmp(word, "beep") == 0) {
+            op = 6;
+            if (arg < 1 || arg > 10) { UART_Write_Text("beep: N must be 1-10\r\n"); return 0; }
+        } else {
+            op = 7;
+            if (arg > 7) { UART_Write_Text("msg: N must be 0-7\r\n"); return 0; }
+        }
+    } else if (strcmp(word, "add") == 0 || strcmp(word, "sub") == 0 || strcmp(word, "mul") == 0) {
+        if (nNum != 2) {
+            UART_Write_Text("This command needs two numbers, e.g. add 3 5\r\n");
+            return 0;
+        }
+        if (num[0] > 15 || num[1] > 15) {
+            UART_Write_Text("A and B must be 0-15 (4 bits each)\r\n");
+            return 0;
+        }
+        if (strcmp(word, "add") == 0) {
+            op = 3;
+        } else if (strcmp(word, "sub") == 0) {
+            op = 4;
+        } else {
+            op = 5;
+        }
+        arg = num[0] * 16 + num[1];             // A 放在前 4 bit，B 放在後 4 bit
+    } else {
+        UART_Write_Text("Unknown command. Type help for the list.\r\n");
+        return 0;
+    }
+
+    // 4. 排成 12 個 bit：功能碼 3 bit、參數 8 bit，都是高位元在前
+    bits[0] = (op >> 2) & 1;
+    bits[1] = (op >> 1) & 1;
+    bits[2] = op & 1;
+    for (w = 0; w < 8; w++) {
+        bits[3 + w] = (arg >> (7 - w)) & 1;
+    }
+    // 第 12 個 bit 是同位檢查：讓 12 個 bit 裡 1 的個數是偶數
+    parity = 0;
+    for (w = 0; w < 11; w++) {
+        parity = parity ^ bits[w];
+    }
+    bits[11] = parity;
+    count = 12;
+    return 1;
 }
 
 void main(void) {
@@ -380,7 +523,7 @@ void main(void) {
     UART_Write_Text(PROMPT);
     sprintf(lcdBuf, "Ready %dmm %d/s", holeMm, hz);
     LCD_Line(0, lcdBuf);
-    LCD_Line(1, "Type bits on PC");
+    LCD_Line(1, "Type on PC");
 
     while (1) {
         if (RCSTAbits.OERR == 1) {          // 接收緩衝區滿了（字來得太快），重新打開接收才能繼續收
@@ -395,7 +538,7 @@ void main(void) {
                 feedMode = 1;
                 feedMm = 0;
                 digits = 0;
-                UART_Write('f');
+                UART_Write('f');    
                 LCD_Line(1, "Feed only: mm?");
             } else if (feedMode == 1) {
                 if (c >= '0' && c <= '9' && digits < 3) {
@@ -412,7 +555,7 @@ void main(void) {
                         LCD_Line(1, lcdBuf);
                     } else {
                         feedMode = 0;               // 連 f 也刪掉，回到輸入 0 和 1
-                        LCD_Line(1, "Type bits on PC");
+                        LCD_Line(1, "Type on PC");
                     }
                     UART_Write_Text("\b \b");
                 } else if ((c == '\r' || c == '\n') && feedMm > 0) {
@@ -453,7 +596,7 @@ void main(void) {
                     UART_Write_Text("done\r\n\r\n");
                     sprintf(lcdBuf, "Ready %dmm %d/s", holeMm, hz);
                     LCD_Line(0, lcdBuf);
-                    LCD_Line(1, "Type bits on PC");
+                    LCD_Line(1, "Type on PC");
                     feedMode = 0;
                     feedMm = 0;
                     digits = 0;
@@ -468,6 +611,68 @@ void main(void) {
                     }
                     UART_Write_Text(PROMPT);
                 }
+            } else if (cmdMode == 0 && count == 0 && ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '?')) {
+                // ---- 第一個字是英文字母：改成輸入文字指令 ----
+                cmdMode = 1;
+                lineBuf[0] = c;
+                lineLen = 1;
+                UART_Write(c);
+                sprintf(lcdBuf, "Ready %dmm %d/s", holeMm, hz);
+                LCD_Line(0, lcdBuf);
+                lineBuf[lineLen] = 0;
+                LCD_Line(1, lineBuf);
+            } else if (cmdMode == 1) {
+                if (c >= ' ' && c <= '~' && lineLen < 22) {
+                    lineBuf[lineLen] = c;
+                    lineLen++;
+                    UART_Write(c);
+                    lineBuf[lineLen] = 0;
+                    LCD_Line(1, lineBuf);
+                } else if (c == 8 || c == 127) {
+                    lineLen--;
+                    UART_Write_Text("\b \b");
+                    lineBuf[lineLen] = 0;
+                    if (lineLen == 0) {
+                        cmdMode = 0;                // 整行刪光，回到一般輸入
+                        LCD_Line(1, "Type on PC");
+                    } else {
+                        LCD_Line(1, lineBuf);
+                    }
+                } else if (c == '\r' || c == '\n') {
+                    // ---- 按了 Enter：把文字指令翻成 12 個 bit ----
+                    UART_Write_Text("\r\n");
+                    cmdMode = 0;
+                    lineBuf[lineLen] = 0;
+                    if (Assemble() == 1) {
+                        sprintf(buf, "%s -> function ", lineBuf);
+                        UART_Write_Text(buf);
+                        UART_Write('0' + bits[0]);
+                        UART_Write('0' + bits[1]);
+                        UART_Write('0' + bits[2]);
+                        UART_Write_Text(", argument ");
+                        for (k = 3; k < 11; k++) {
+                            UART_Write('0' + bits[k]);
+                        }
+                        UART_Write_Text(", parity ");
+                        UART_Write('0' + bits[11]);
+                        UART_Write_Text("\r\n");
+                        LCD_Line(0, lineBuf);       // LCD 上面顯示指令，下面顯示 12 個 bit
+                        for (k = 0; k < 12; k++) {
+                            lcdBuf[k] = '0' + bits[k];
+                        }
+                        lcdBuf[12] = 0;
+                        LCD_Line(1, lcdBuf);
+                        __delay_ms(1500);           // 讓大家看一下翻出來的 bit
+                        doPunch = 1;
+                    } else {
+                        count = 0;
+                        lineLen = 0;
+                        UART_Write_Text("\r\n");
+                        UART_Write_Text(PROMPT);
+                        LCD_Line(1, "Type on PC");
+                    }
+                    lineLen = 0;
+                }
             } else if ((c == '0' || c == '1') && count < BITS_MAX) {
                 bits[count] = c - '0';
                 count++;
@@ -481,126 +686,131 @@ void main(void) {
                 count--;                    // Backspace：刪掉最後一個
                 UART_Write_Text("\b \b");
                 if (count == 0) {
-                    LCD_Line(1, "Type bits on PC");
+                    LCD_Line(1, "Type on PC");
                 } else {
                     LCD_ShowBits();
                 }
             } else if ((c == '\r' || c == '\n') && count > 0) {
-                // ---- 按了 Enter：開始打孔 ----
                 UART_Write_Text("\r\n");
-                for (i = 0; i < count; i++) {
-                    sprintf(buf, "Hole %d/%d = %d: punching... ", i + 1, count, bits[i]);
-                    UART_Write_Text(buf);
-                    sprintf(lcdBuf, "Hole %d/%d bit %d", i + 1, count, bits[i]);
-                    LCD_Line(0, lcdBuf);
-                    LCD_Line(1, "Punching...");
-
-                    // 打 4 下
-                    for (hit = 0; hit < HITS; hit++) {
-                        if (bits[i] == 0) {
-                            LATCbits.LATC2 = 1;     // 0 → 電磁鐵 0 通電
-                        } else {
-                            LATCbits.LATC1 = 1;     // 1 → 電磁鐵 1 通電
-                        }
-                        __delay_ms(PUNCH_MS);
-                        LATCbits.LATC2 = 0;         // 斷電，彈簧把針拉回來
-                        LATCbits.LATC1 = 0;
-                        for (t = 0; t < offMs; t++) {
-                            __delay_ms(1);          // __delay_ms 只能放固定的數字，所以用迴圈一次等 1 ms
-                        }
-                    }
-
-                    // 捲一個洞距
-                    UART_Write_Text("feeding... ");
-                    LCD_Line(1, "Feeding...");
-                    beepCount = 0;
-                    for (n = 0; n < holeSteps; n++) {
-                        if (REVERSE == 0) {
-                            phase = (phase + 1) % 8;
-                        } else {
-                            phase = (phase + 7) % 8;    // 加 7 再取餘數 = 往回一個相位
-                        }
-                        LATD = stepTable[phase];
-                        if (beepCount < BEEP_LEN && BUZ_ACTIVE == 1) {
-                            LATCbits.LATC0 = 1;     // 有源蜂鳴器：通電就自己響
-                            __delay_us(STEP_US);
-                        } else if (beepCount < BEEP_LEN) {
-                            for (t = 0; t < STEP_US / BEEP_HALF_US; t++) {  // 無源：一個半步的時間裡反相 8 次 = 4 個週期，約 2 kHz
-                                LATC ^= 0x01;
-                                __delay_us(BEEP_HALF_US);
-                            }
-                        } else {
-                            LATCbits.LATC0 = BUZ_OFF;   // 這一聲結束，蜂鳴器斷電
-                            __delay_us(STEP_US);
-                        }
-                        beepCount++;
-                        if (beepCount >= BEEP_EVERY) {
-                            beepCount = 0;
-                        }
-                    }
-                    __delay_ms(20);                 // 等馬達停穩
-                    LATD = 0;                       // 線圈斷電，馬達才不會發燙
-                    LATCbits.LATC0 = BUZ_OFF;       // 蜂鳴器也停
-                    UART_Write_Text("done\r\n");
-                }
-
-                // 最後一個洞現在離打孔處 holeMm 毫米，還沒超過偵測的位置就再多捲一段
-                extraMm = READER_MM + PAST_MM - holeMm;
-                if (extraMm > 0) {
-                    UART_Write_Text("Feeding the last hole past the reader... ");
-                    LCD_Line(0, "Last hole");
-                    LCD_Line(1, "To the reader...");
-                    feedSteps = (long)extraMm * CAL_HALFSTEPS / CAL_MM;
-                    beepCount = 0;
-                    for (n = 0; n < feedSteps; n++) {
-                        if (REVERSE == 0) {
-                            phase = (phase + 1) % 8;
-                        } else {
-                            phase = (phase + 7) % 8;
-                        }
-                        LATD = stepTable[phase];
-                        if (beepCount < BEEP_LEN && BUZ_ACTIVE == 1) {
-                            LATCbits.LATC0 = 1;     // 有源蜂鳴器：通電就自己響
-                            __delay_us(STEP_US);
-                        } else if (beepCount < BEEP_LEN) {
-                            for (t = 0; t < STEP_US / BEEP_HALF_US; t++) {  // 無源：一個半步的時間裡反相 8 次 = 4 個週期，約 2 kHz
-                                LATC ^= 0x01;
-                                __delay_us(BEEP_HALF_US);
-                            }
-                        } else {
-                            LATCbits.LATC0 = BUZ_OFF;   // 這一聲結束，蜂鳴器斷電
-                            __delay_us(STEP_US);
-                        }
-                        beepCount++;
-                        if (beepCount >= BEEP_EVERY) {
-                            beepCount = 0;
-                        }
-                    }
-                    __delay_ms(20);
-                    LATD = 0;
-                    LATCbits.LATC0 = BUZ_OFF;
-                    UART_Write_Text("done\r\n");
-                }
-                UART_Write_Text("All done.\r\n\r\n");
-                sprintf(lcdBuf, "Done! %d holes", count);
-                LCD_Line(0, lcdBuf);
-                for (k = 0; k < 16 && k < count; k++) {     // 下面一行列出剛打的 bit（最多前 16 個）
-                    lcdBuf[k] = '0' + bits[k];
-                }
-                lcdBuf[k] = 0;
-                LCD_Line(1, lcdBuf);
-                count = 0;
-
-                // 打孔的時候使用者打的字全部丟掉
-                if (RCSTAbits.OERR == 1) {
-                    RCSTAbits.CREN = 0;
-                    RCSTAbits.CREN = 1;
-                }
-                while (PIR1bits.RCIF == 1) {
-                    c = RCREG;
-                }
-                UART_Write_Text(PROMPT);
+                doPunch = 1;                        // 按了 Enter：開始打孔
             }
+        }
+
+        if (doPunch == 1) {
+            // ---- 打孔：bits[] 裡的 count 個 bit，一個洞一個洞打 ----
+            doPunch = 0;
+            for (i = 0; i < count; i++) {
+                sprintf(buf, "Hole %d/%d = %d: punching... ", i + 1, count, bits[i]);
+                UART_Write_Text(buf);
+                sprintf(lcdBuf, "Hole %d/%d bit %d", i + 1, count, bits[i]);
+                LCD_Line(0, lcdBuf);
+                LCD_Line(1, "Punching...");
+
+                // 打 4 下
+                for (hit = 0; hit < HITS; hit++) {
+                    if (bits[i] == 0) {
+                        LATCbits.LATC2 = 1;     // 0 → 電磁鐵 0 通電
+                    } else {
+                        LATCbits.LATC1 = 1;     // 1 → 電磁鐵 1 通電
+                    }
+                    __delay_ms(PUNCH_MS);
+                    LATCbits.LATC2 = 0;         // 斷電，彈簧把針拉回來
+                    LATCbits.LATC1 = 0;
+                    for (t = 0; t < offMs; t++) {
+                        __delay_ms(1);          // __delay_ms 只能放固定的數字，所以用迴圈一次等 1 ms
+                    }
+                }
+
+                // 捲一個洞距
+                UART_Write_Text("feeding... ");
+                LCD_Line(1, "Feeding...");
+                beepCount = 0;
+                for (n = 0; n < holeSteps; n++) {
+                    if (REVERSE == 0) {
+                        phase = (phase + 1) % 8;
+                    } else {
+                        phase = (phase + 7) % 8;    // 加 7 再取餘數 = 往回一個相位
+                    }
+                    LATD = stepTable[phase];
+                    if (beepCount < BEEP_LEN && BUZ_ACTIVE == 1) {
+                        LATCbits.LATC0 = 1;     // 有源蜂鳴器：通電就自己響
+                        __delay_us(STEP_US);
+                    } else if (beepCount < BEEP_LEN) {
+                        for (t = 0; t < STEP_US / BEEP_HALF_US; t++) {  // 無源：一個半步的時間裡反相 8 次 = 4 個週期，約 2 kHz
+                            LATC ^= 0x01;
+                            __delay_us(BEEP_HALF_US);
+                        }
+                    } else {
+                        LATCbits.LATC0 = BUZ_OFF;   // 這一聲結束，蜂鳴器斷電
+                        __delay_us(STEP_US);
+                    }
+                    beepCount++;
+                    if (beepCount >= BEEP_EVERY) {
+                        beepCount = 0;
+                    }
+                }
+                __delay_ms(20);                 // 等馬達停穩
+                LATD = 0;                       // 線圈斷電，馬達才不會發燙
+                LATCbits.LATC0 = BUZ_OFF;       // 蜂鳴器也停
+                UART_Write_Text("done\r\n");
+            }
+
+            // 最後一個洞現在離打孔處 holeMm 毫米，還沒超過偵測的位置就再多捲一段
+            extraMm = READER_MM + PAST_MM - holeMm;
+            if (extraMm > 0) {
+                UART_Write_Text("Feeding the last hole past the reader... ");
+                LCD_Line(0, "Last hole");
+                LCD_Line(1, "To the reader...");
+                feedSteps = (long)extraMm * CAL_HALFSTEPS / CAL_MM;
+                beepCount = 0;
+                for (n = 0; n < feedSteps; n++) {
+                    if (REVERSE == 0) {
+                        phase = (phase + 1) % 8;
+                    } else {
+                        phase = (phase + 7) % 8;
+                    }
+                    LATD = stepTable[phase];
+                    if (beepCount < BEEP_LEN && BUZ_ACTIVE == 1) {
+                        LATCbits.LATC0 = 1;     // 有源蜂鳴器：通電就自己響
+                        __delay_us(STEP_US);
+                    } else if (beepCount < BEEP_LEN) {
+                        for (t = 0; t < STEP_US / BEEP_HALF_US; t++) {  // 無源：一個半步的時間裡反相 8 次 = 4 個週期，約 2 kHz
+                            LATC ^= 0x01;
+                            __delay_us(BEEP_HALF_US);
+                        }
+                    } else {
+                        LATCbits.LATC0 = BUZ_OFF;   // 這一聲結束，蜂鳴器斷電
+                        __delay_us(STEP_US);
+                    }
+                    beepCount++;
+                    if (beepCount >= BEEP_EVERY) {
+                        beepCount = 0;
+                    }
+                }
+                __delay_ms(20);
+                LATD = 0;
+                LATCbits.LATC0 = BUZ_OFF;
+                UART_Write_Text("done\r\n");
+            }
+            UART_Write_Text("All done.\r\n\r\n");
+            sprintf(lcdBuf, "Done! %d holes", count);
+            LCD_Line(0, lcdBuf);
+            for (k = 0; k < 16 && k < count; k++) {     // 下面一行列出剛打的 bit（最多前 16 個）
+                lcdBuf[k] = '0' + bits[k];
+            }
+            lcdBuf[k] = 0;
+            LCD_Line(1, lcdBuf);
+            count = 0;
+
+            // 打孔的時候使用者打的字全部丟掉
+            if (RCSTAbits.OERR == 1) {
+                RCSTAbits.CREN = 0;
+                RCSTAbits.CREN = 1;
+            }
+            while (PIR1bits.RCIF == 1) {
+                c = RCREG;
+            }
+            UART_Write_Text(PROMPT);
         }
     }
 }
