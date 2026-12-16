@@ -333,7 +333,7 @@ void showBits(void) {
     lcdLine(0, line0);
 }
 
-// 讓伺服馬達轉到 deg 度：每 20 ms 送一個 0.5–2.5 ms 的脈衝，送 SERVO_HOLD_MS 毫秒。
+// 讓伺服馬達轉到 deg（0–180，0 = 我們的 -90 度，180 = 我們的 90 度）：每 20 ms 送一個 0.5–2.5 ms 的脈衝，送 SERVO_HOLD_MS 毫秒。
 // 50 Hz 太慢，CCP 的硬體 PWM 做不到，所以用 Timer1 計時（一格 0.5 微秒）。
 // 送脈衝的時候先關掉 Timer2 中斷，不然中斷會讓脈衝寬度不準；這時候紙帶已經停了，不會漏掉孔。
 void servoMove(unsigned char deg) {
@@ -403,14 +403,15 @@ void execute(void) {
         line1[n] = 0;
     } else if (op == 1) {
         if (arg > 180) {
-            arg = 180;              // 超過 180 度就當 180
+            arg = 180;              // 超過 180 就當 180
         }
-        sprintf(line0, "SERVO %u DEG", arg);
+        // 紙帶上存的是 0–180，我們的角度是 -90 到 90：參數 0 = -90 度，90 = 0 度（正中間），180 = 90 度
+        sprintf(line0, "SERVO %d DEG", (int)arg - 90);
         sprintf(line1, "turning...");
         lcdLine(0, line0);
         lcdLine(1, line1);
         servoMove(arg);
-        sprintf(line1, "at %u deg", arg);
+        sprintf(line1, "at %d deg", (int)arg - 90);
     } else if (op == 2) {
         LATD = (unsigned char)((LATD & 0xF0) | (arg & 0x0F));   // 最低 4 bit → RD3..RD0
         sprintf(line0, "LED %u", arg);
