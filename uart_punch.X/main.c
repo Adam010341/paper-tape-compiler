@@ -26,10 +26,15 @@
 //   RD4、RD5、RD6、RD7 → 捲收馬達的 ULN2003 板的 IN1、IN2、IN3、IN4，這塊板子的電源接 5 V
 //   PIC 第 25 腳（RC6，TX）→ USB 轉 TTL 的 RXD
 //   PIC 第 26 腳（RC7，RX）→ USB 轉 TTL 的 TXD
-//   PIC 第 15 腳（RC0）→ 無源蜂鳴器模組的 I/O（有的寫 S 或 SIG），模組的 VCC 接 5 V、GND 接 GND
+//   PIC 第 15 腳（RC0）→ 270 Ω → 兩腳無源蜂鳴器的長腳（＋），蜂鳴器的短腳（−）接 GND
+//   PIC 第 18 腳（RC3，SCL）→ LCD 的 I2C 轉接板的 SCL；第 23 腳（RC4，SDA）→ 轉接板的 SDA；轉接板 VCC 接 5 V、GND 接 GND
 //   USB 轉 TTL、12 V、馬達板的 GND 都要和 PIC 的 GND 接在一起
 //
-// 音效（無源蜂鳴器模組，訊號腳接 RC0）：馬達捲紙的時候，每 0.5 秒「嘟」一聲（約 500 Hz）。打孔的時候不響。
+// 音效（兩腳無源蜂鳴器，接 RC0）：馬達捲紙的時候，每 0.5 秒「嘟」一聲（約 500 Hz）。打孔的時候不響。
+//
+// LCD（1602 加 I2C 轉接板）：顯示開機設定、輸入的 bit、現在打到第幾個洞、在打孔還是捲紙、完成。
+//   LCD 沒接或位址不對，終端機會印出提示，打孔和捲紙照常運作。
+//   LCD 只在動作和動作之間更新，捲紙的時候不送資料，所以不會影響馬達的速度。
 //
 // 注意：電磁鐵通電的那一瞬間不要按 Debug 的暫停，程式停住電磁鐵會一直通電，幾分鐘就燒掉。
 //       要暫停或改接線之前，先把 12 V 的開關關掉。
@@ -67,10 +72,10 @@
 #define PAST_MM    10           // 最後一個洞要捲到超過偵測的位置多少毫米，確定整個洞都通過了
 #define STEP_US    2000         // 每個半步等幾微秒，2000 = 每秒 500 個半步。捲 9 公分約 7.3 秒
 #define REVERSE    0            // 馬達轉反了（把紙帶放出去）就改成 1
-#define BUZ_OFF    1            // 蜂鳴器不響的時候 RC0 停在哪個電位。模組上的電晶體是 9012 或 8550（低電位觸發）用 1；
-                                //   是 9013、8050，或模組上沒有電晶體，用 0。設錯了一樣會響，但不響的時候模組會一直通電發燙
+#define BUZ_OFF    0            // 蜂鳴器不響的時候 RC0 停在低電位，蜂鳴器才不會一直通電（兩腳蜂鳴器串電阻的接法用 0）
 #define BEEP_EVERY 250          // 捲紙時每走幾個半步嘟一聲（250 個半步 = 0.5 秒）
 #define BEEP_LEN   40           // 每一聲嘟持續幾個半步（40 個半步 = 80 ms）
+#define LCD_ADDR   0x27         // LCD 轉接板的 I2C 位址：晶片印 PCF8574T 是 0x27，印 PCF8574AT 是 0x3F
 
 #define PROMPT "Type bits (0 or 1) + Enter to punch, or f + mm (e.g. f90) + Enter to feed only: "
 
@@ -98,6 +103,10 @@ long holeSteps = 0;     // 一個洞距要走幾個半步
 int extraMm = 0;        // 打完之後還要多捲幾毫米，最後一個洞才會通過偵測器
 char buf[48];           // sprintf 用
 int beepCount = 0;      // 捲紙的時候數半步，決定什麼時候嘟一聲
+int lcdOk = 1;          // 0 = I2C 一直沒有完成（SDA、SCL 沒接好），之後就不再送資料給 LCD
+unsigned int waitCount = 0;
+char lcdBuf[24];        // LCD 一行 16 個字（留長一點，sprintf 超過 16 個字也不會寫出界，LCD_Line 只顯示前 16 個）
+int k = 0;
 
 void UART_Write(char data) {
     while (TXSTAbits.TRMT == 0);    // 等上一個字送完
@@ -109,6 +118,88 @@ void UART_Write_Text(const char *text) {
         UART_Write(*text);
         text++;
     }
+}
+
+// ---- I2C（PIC 的 MSSP 模組，RC3 = SCL、RC4 = SDA）----
+void I2C_Wait(void) {
+    waitCount = 0;
+    while ((SSPCON2 & 0x1F) != 0 || SSPSTATbits.R_W == 1) {    // 上一個動作還沒做完
+        waitCount++;
+        if (waitCount > 5000) {             // 等太久：線沒接好，放棄 LCD，打孔照常
+            lcdOk = 0;
+            return;
+        }
+    }
+}
+
+void I2C_Start(void) {
+    I2C_Wait();
+    SSPCON2bits.SEN = 1;
+}
+
+void I2C_Stop(void) {
+    I2C_Wait();
+    SSPCON2bits.PEN = 1;
+}
+
+void I2C_Write(unsigned char data) {
+    I2C_Wait();
+    SSPBUF = data;
+}
+
+// ---- LCD（透過 PCF8574 轉接板）----
+// PCF8574 的 8 支腳：P7–P4 = LCD 的 D7–D4，P3 = 背光，P2 = E，P1 = RW，P0 = RS
+// nib 的高 4 位元是要送的資料；rs = 0 送指令，1 送字
+void LCD_Nibble(unsigned char nib, unsigned char rs) {
+    unsigned char out;
+    if (lcdOk == 0) {
+        return;
+    }
+    out = (nib & 0xF0) | 0x08 | rs;     // 0x08 = 背光開
+    I2C_Start();
+    I2C_Write(LCD_ADDR << 1);           // 位址加上「寫」
+    I2C_Write(out | 0x04);              // E = 1
+    I2C_Write(out);                     // E = 0，LCD 在這一刻把資料讀進去
+    I2C_Stop();
+}
+
+void LCD_Byte(unsigned char data, unsigned char rs) {
+    LCD_Nibble(data & 0xF0, rs);        // 先送高 4 位元
+    LCD_Nibble(data << 4, rs);          // 再送低 4 位元
+    __delay_us(50);
+}
+
+// 在第 row 行（0 是上面，1 是下面）寫一整行，不滿 16 個字補空白，不用清畫面，不會閃
+void LCD_Line(unsigned char row, const char *text) {
+    if (row == 0) {
+        LCD_Byte(0x80, 0);
+    } else {
+        LCD_Byte(0xC0, 0);
+    }
+    k = 0;
+    while (k < 16 && text[k] != 0) {
+        LCD_Byte(text[k], 1);
+        k++;
+    }
+    while (k < 16) {
+        LCD_Byte(' ', 1);
+        k++;
+    }
+}
+
+// 下面一行顯示已經輸入的 bit，例如「Bits:10011」，超過 11 個只顯示最後 11 個
+void LCD_ShowBits(void) {
+    int from = 0;
+    int j = 0;
+    lcdBuf[0] = 'B'; lcdBuf[1] = 'i'; lcdBuf[2] = 't'; lcdBuf[3] = 's'; lcdBuf[4] = ':';
+    if (count > 11) {
+        from = count - 11;
+    }
+    for (j = 0; from + j < count; j++) {
+        lcdBuf[5 + j] = '0' + bits[from + j];
+    }
+    lcdBuf[5 + j] = 0;
+    LCD_Line(1, lcdBuf);
 }
 
 void main(void) {
@@ -133,10 +224,46 @@ void main(void) {
 
     UART_Write_Text("\r\nPaper tape puncher ready.\r\n");
 
+    // I2C：100 kHz。8 MHz ÷ (4 × (SSPADD + 1)) = 100 kHz → SSPADD = 19
+    SSPADD = 19;
+    SSPSTAT = 0x80;         // 100 kHz 用標準速度，不用斜率控制
+    SSPCON1 = 0x28;         // 打開 MSSP，I2C 主控模式（RC3、RC4 的 TRIS 已經是 1）
+    SSPCON2 = 0;
+
+    // 先問一次 LCD 在不在：送位址，看它有沒有回 ACK
+    I2C_Start();
+    I2C_Write(LCD_ADDR << 1);
+    I2C_Wait();
+    if (lcdOk == 1 && SSPCON2bits.ACKSTAT == 1) {
+        lcdOk = 0;                              // 沒有回應：位址不對或沒接
+    }
+    I2C_Stop();
+    if (lcdOk == 0) {
+        UART_Write_Text("LCD not found (check SDA/SCL, or change LCD_ADDR to 0x3F). Punching still works.\r\n");
+    }
+
+    // LCD 開機：先連送三次 0x3 再送 0x2，切成四位元模式
+    __delay_ms(50);
+    LCD_Nibble(0x30, 0);
+    __delay_ms(5);
+    LCD_Nibble(0x30, 0);
+    __delay_ms(1);
+    LCD_Nibble(0x30, 0);
+    LCD_Nibble(0x20, 0);
+    LCD_Byte(0x28, 0);      // 兩行、5×8 字型
+    LCD_Byte(0x0C, 0);      // 顯示開、不要游標
+    LCD_Byte(0x06, 0);      // 每寫一個字游標往右
+    LCD_Byte(0x01, 0);      // 清畫面
+    __delay_ms(2);
+    LCD_Line(0, "Tape Puncher");
+    LCD_Line(1, "Set up on PC...");
+
     // ---- 開機設定 1：洞距 ----
     holeMm = 0;
     while (holeMm == 0) {                       // 輸入不合理就再問一次
         UART_Write_Text("Hole spacing in mm (1-999, Enter = 90): ");
+        LCD_Line(0, "Hole spacing mm");
+        LCD_Line(1, "Enter = 90");
         value = 0;
         digits = 0;
         done = 0;
@@ -151,10 +278,14 @@ void main(void) {
                     value = value * 10 + (c - '0');
                     digits++;
                     UART_Write(c);
+                    sprintf(lcdBuf, "%d mm", value);
+                    LCD_Line(1, lcdBuf);
                 } else if ((c == 8 || c == 127) && digits > 0) {
                     value = value / 10;
                     digits--;
                     UART_Write_Text("\b \b");
+                    sprintf(lcdBuf, "%d mm", value);
+                    LCD_Line(1, lcdBuf);
                 } else if (c == '\r' || c == '\n') {
                     done = 1;
                 }
@@ -178,6 +309,8 @@ void main(void) {
     hz = 0;
     while (hz == 0) {
         UART_Write_Text("Hits per second (1-10, Enter = 5): ");
+        LCD_Line(0, "Hits per second");
+        LCD_Line(1, "Enter = 5");
         value = 0;
         digits = 0;
         done = 0;
@@ -192,10 +325,14 @@ void main(void) {
                     value = value * 10 + (c - '0');
                     digits++;
                     UART_Write(c);
+                    sprintf(lcdBuf, "%d /s", value);
+                    LCD_Line(1, lcdBuf);
                 } else if ((c == 8 || c == 127) && digits > 0) {
                     value = value / 10;
                     digits--;
                     UART_Write_Text("\b \b");
+                    sprintf(lcdBuf, "%d /s", value);
+                    LCD_Line(1, lcdBuf);
                 } else if (c == '\r' || c == '\n') {
                     done = 1;
                 }
@@ -221,6 +358,9 @@ void main(void) {
     sprintf(buf, "Spacing %d mm, %d hits per second.\r\n\r\n", holeMm, hz);
     UART_Write_Text(buf);
     UART_Write_Text(PROMPT);
+    sprintf(lcdBuf, "Ready %dmm %d/s", holeMm, hz);
+    LCD_Line(0, lcdBuf);
+    LCD_Line(1, "Type bits on PC");
 
     while (1) {
         if (RCSTAbits.OERR == 1) {          // 接收緩衝區滿了（字來得太快），重新打開接收才能繼續收
@@ -236,22 +376,31 @@ void main(void) {
                 feedMm = 0;
                 digits = 0;
                 UART_Write('f');
+                LCD_Line(1, "Feed only: mm?");
             } else if (feedMode == 1) {
                 if (c >= '0' && c <= '9' && digits < 3) {
                     feedMm = feedMm * 10 + (c - '0');
                     digits++;
                     UART_Write(c);
+                    sprintf(lcdBuf, "Feed only: %dmm", feedMm);
+                    LCD_Line(1, lcdBuf);
                 } else if (c == 8 || c == 127) {
                     if (digits > 0) {
                         digits--;                   // 刪掉最後一位數
                         feedMm = feedMm / 10;
+                        sprintf(lcdBuf, "Feed only: %dmm", feedMm);
+                        LCD_Line(1, lcdBuf);
                     } else {
                         feedMode = 0;               // 連 f 也刪掉，回到輸入 0 和 1
+                        LCD_Line(1, "Type bits on PC");
                     }
                     UART_Write_Text("\b \b");
                 } else if ((c == '\r' || c == '\n') && feedMm > 0) {
                     // ---- 按了 Enter：只捲紙，電磁鐵不動 ----
                     UART_Write_Text(" mm\r\nfeeding... ");
+                    sprintf(lcdBuf, "Feed %d mm", feedMm);
+                    LCD_Line(0, lcdBuf);
+                    LCD_Line(1, "Feeding...");
                     feedSteps = (long)feedMm * CAL_HALFSTEPS / CAL_MM;
                     beepCount = 0;
                     for (n = 0; n < feedSteps; n++) {
@@ -277,6 +426,9 @@ void main(void) {
                     __delay_ms(20);                 // 等馬達停穩
                     LATD = 0;                       // 線圈斷電
                     UART_Write_Text("done\r\n\r\n");
+                    sprintf(lcdBuf, "Ready %dmm %d/s", holeMm, hz);
+                    LCD_Line(0, lcdBuf);
+                    LCD_Line(1, "Type bits on PC");
                     feedMode = 0;
                     feedMm = 0;
                     digits = 0;
@@ -295,15 +447,28 @@ void main(void) {
                 bits[count] = c - '0';
                 count++;
                 UART_Write(c);              // 回顯，讓使用者看到自己打了什麼
+                if (count == 1) {           // 打第一個 bit 的時候，上一次的「Done」換回 Ready
+                    sprintf(lcdBuf, "Ready %dmm %d/s", holeMm, hz);
+                    LCD_Line(0, lcdBuf);
+                }
+                LCD_ShowBits();
             } else if ((c == 8 || c == 127) && count > 0) {
                 count--;                    // Backspace：刪掉最後一個
                 UART_Write_Text("\b \b");
+                if (count == 0) {
+                    LCD_Line(1, "Type bits on PC");
+                } else {
+                    LCD_ShowBits();
+                }
             } else if ((c == '\r' || c == '\n') && count > 0) {
                 // ---- 按了 Enter：開始打孔 ----
                 UART_Write_Text("\r\n");
                 for (i = 0; i < count; i++) {
                     sprintf(buf, "Hole %d/%d = %d: punching... ", i + 1, count, bits[i]);
                     UART_Write_Text(buf);
+                    sprintf(lcdBuf, "Hole %d/%d bit %d", i + 1, count, bits[i]);
+                    LCD_Line(0, lcdBuf);
+                    LCD_Line(1, "Punching...");
 
                     // 打 4 下
                     for (hit = 0; hit < HITS; hit++) {
@@ -322,6 +487,7 @@ void main(void) {
 
                     // 捲一個洞距
                     UART_Write_Text("feeding... ");
+                    LCD_Line(1, "Feeding...");
                     beepCount = 0;
                     for (n = 0; n < holeSteps; n++) {
                         if (REVERSE == 0) {
@@ -352,6 +518,8 @@ void main(void) {
                 extraMm = READER_MM + PAST_MM - holeMm;
                 if (extraMm > 0) {
                     UART_Write_Text("Feeding the last hole past the reader... ");
+                    LCD_Line(0, "Last hole");
+                    LCD_Line(1, "To the reader...");
                     feedSteps = (long)extraMm * CAL_HALFSTEPS / CAL_MM;
                     beepCount = 0;
                     for (n = 0; n < feedSteps; n++) {
@@ -379,6 +547,13 @@ void main(void) {
                     UART_Write_Text("done\r\n");
                 }
                 UART_Write_Text("All done.\r\n\r\n");
+                sprintf(lcdBuf, "Done! %d holes", count);
+                LCD_Line(0, lcdBuf);
+                for (k = 0; k < 16 && k < count; k++) {     // 下面一行列出剛打的 bit（最多前 16 個）
+                    lcdBuf[k] = '0' + bits[k];
+                }
+                lcdBuf[k] = 0;
+                LCD_Line(1, lcdBuf);
                 count = 0;
 
                 // 打孔的時候使用者打的字全部丟掉
