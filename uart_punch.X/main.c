@@ -75,7 +75,7 @@
 #define BUZ_OFF    0            // 蜂鳴器不響的時候 RC0 停在低電位，蜂鳴器才不會一直通電（兩腳蜂鳴器串電阻的接法用 0）
 #define BEEP_EVERY 250          // 捲紙時每走幾個半步嘟一聲（250 個半步 = 0.5 秒）
 #define BEEP_LEN   40           // 每一聲嘟持續幾個半步（40 個半步 = 80 ms）
-#define LCD_ADDR   0x27         // LCD 轉接板的 I2C 位址：晶片印 PCF8574T 是 0x27，印 PCF8574AT 是 0x3F
+// LCD 轉接板的 I2C 位址：晶片印 PCF8574T 是 0x27，印 PCF8574AT 是 0x3F。開機時兩個都試，用回應的那一個
 
 #define PROMPT "Type bits (0 or 1) + Enter to punch, or f + mm (e.g. f90) + Enter to feed only: "
 
@@ -103,6 +103,7 @@ long holeSteps = 0;     // 一個洞距要走幾個半步
 int extraMm = 0;        // 打完之後還要多捲幾毫米，最後一個洞才會通過偵測器
 char buf[48];           // sprintf 用
 int beepCount = 0;      // 捲紙的時候數半步，決定什麼時候嘟一聲
+unsigned char lcdAddr = 0x27;  // 開機時找到的 LCD 位址
 int lcdOk = 1;          // 0 = I2C 一直沒有完成（SDA、SCL 沒接好），之後就不再送資料給 LCD
 unsigned int waitCount = 0;
 char lcdBuf[24];        // LCD 一行 16 個字（留長一點，sprintf 超過 16 個字也不會寫出界，LCD_Line 只顯示前 16 個）
@@ -157,7 +158,8 @@ void LCD_Nibble(unsigned char nib, unsigned char rs) {
     }
     out = (nib & 0xF0) | 0x08 | rs;     // 0x08 = 背光開
     I2C_Start();
-    I2C_Write(LCD_ADDR << 1);           // 位址加上「寫」
+    I2C_Write(lcdAddr << 1);            // 位址加上「寫」
+    I2C_Write(out);                     // 先放好 RS 和資料，E = 0
     I2C_Write(out | 0x04);              // E = 1
     I2C_Write(out);                     // E = 0，LCD 在這一刻把資料讀進去
     I2C_Stop();
@@ -230,16 +232,28 @@ void main(void) {
     SSPCON1 = 0x28;         // 打開 MSSP，I2C 主控模式（RC3、RC4 的 TRIS 已經是 1）
     SSPCON2 = 0;
 
-    // 先問一次 LCD 在不在：送位址，看它有沒有回 ACK
+    // 先找 LCD：送位址，看它有沒有回 ACK。先試 0x27（PCF8574T），沒回應再試 0x3F（PCF8574AT）
+    lcdAddr = 0x27;
     I2C_Start();
-    I2C_Write(LCD_ADDR << 1);
+    I2C_Write(lcdAddr << 1);
     I2C_Wait();
     if (lcdOk == 1 && SSPCON2bits.ACKSTAT == 1) {
-        lcdOk = 0;                              // 沒有回應：位址不對或沒接
+        I2C_Stop();
+        lcdAddr = 0x3F;
+        I2C_Start();
+        I2C_Write(lcdAddr << 1);
+        I2C_Wait();
+        if (lcdOk == 1 && SSPCON2bits.ACKSTAT == 1) {
+            lcdOk = 0;                          // 兩個位址都沒有回應
+        }
     }
     I2C_Stop();
     if (lcdOk == 0) {
-        UART_Write_Text("LCD not found (check SDA/SCL, or change LCD_ADDR to 0x3F). Punching still works.\r\n");
+        UART_Write_Text("LCD not found at 0x27 or 0x3F (check SDA/SCL and 5 V). Punching still works.\r\n");
+    } else if (lcdAddr == 0x27) {
+        UART_Write_Text("LCD found at 0x27.\r\n");
+    } else {
+        UART_Write_Text("LCD found at 0x3F.\r\n");
     }
 
     // LCD 開機：先連送三次 0x3 再送 0x2，切成四位元模式
