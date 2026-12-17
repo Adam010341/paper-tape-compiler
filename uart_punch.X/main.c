@@ -3,13 +3,14 @@
 // 每個數字打一個洞：
 //   0 → 打在電磁鐵 0 那條軌道（RC2）
 //   1 → 打在電磁鐵 1 那條軌道（RC1）
-// 每個洞打 4 下，確保有刺穿。打完一個洞，馬達把紙帶捲一個洞距，再打下一個洞。
+// 每個洞打幾下（開機時設定，預設 4 下），確保有刺穿。打完一個洞，馬達把紙帶捲一個洞距，再打下一個洞。
 // 最後一個洞打完也會捲一個洞距，下一次從新的位置開始。
 // 全部打完之後，如果最後一個洞還沒有通過偵測的位置（打孔處往後 READER_MM），會再多捲一段，讓它通過偵測器。
 //
-// 開機的時候終端機會先問兩件事，數字打完按 Enter；什麼都不打直接按 Enter 就用括號裡的預設值：
+// 開機的時候終端機會先問三件事，數字打完按 Enter；什麼都不打直接按 Enter 就用括號裡的預設值：
 //   1. 洞距幾毫米（1 到 999，預設 90）
 //   2. 電磁鐵一秒打幾下（1 到 10，預設 5）
+//   3. 每個洞打幾下（1 到 10，預設 4）
 // 要改設定就按 PIC 的 Reset，重新回答一次。
 //
 // 終端機的設定：9600 baud、8 個資料位元、沒有同位元、1 個停止位元（9600 8N1），不要流量控制。
@@ -34,7 +35,7 @@
 //     電阻用 100 到 270 Ω：100 Ω 和紙帶電腦一樣，比較大聲；不要再小，PIC 一支腳最多只能給 25 mA
 //     還想更大聲可以加 NPN 電晶體：RC0 → 1 kΩ → B，E 接 GND，C 接蜂鳴器短腳，蜂鳴器長腳接 5 V
 //   PIC 第 18 腳（RC3，SCL）→ LCD 的 I2C 轉接板的 SCL；第 23 腳（RC4，SDA）→ 轉接板的 SDA；轉接板 VCC 接 5 V、GND 接 GND
-//   按鈕：一腳接 RB2（第 35 腳）或 RB0（第 33 腳），另一腳接 GND。按一下 = 程式從頭開始，重新問洞距和一秒打幾下
+//   按鈕：一腳接 RB2（第 35 腳）或 RB0（第 33 腳），另一腳接 GND。按一下 = 程式從頭開始，重新問洞距、一秒打幾下、每個洞打幾下
 //   USB 轉 TTL、12 V、馬達板的 GND 都要和 PIC 的 GND 接在一起
 //
 // 音效（兩腳有源蜂鳴器，接 RC0，和紙帶電腦用的同一種）：馬達捲紙的時候，每 0.5 秒「嗶」一聲。打孔的時候不響。
@@ -68,7 +69,8 @@
 
 // ---- 要調的數字 ----
 #define BITS_MAX   100          // 一次最多輸入幾個數字。只是記憶體的上限，輸入幾個就打幾個洞
-#define HITS       4            // 每個洞打幾下
+#define DEFAULT_HITS 4          // 開機設定直接按 Enter 時，每個洞打幾下
+#define MAX_HITS   10           // 每個洞最多可以設打幾下
 #define PUNCH_MS   50           // 每一下電磁鐵通電幾 ms。刺不穿就加大，不要超過 100
 #define DEFAULT_MM 90           // 開機設定直接按 Enter 時的洞距（毫米）
 #define DEFAULT_HZ 5            // 開機設定直接按 Enter 時，一秒打幾下
@@ -107,6 +109,7 @@ long feedSteps = 0;     // 要捲幾個半步（999 mm 會超過 int 的範圍�
 long n = 0;
 int holeMm = 0;         // 開機設定的洞距（毫米）
 int hz = 0;             // 開機設定的一秒打幾下
+int hits = 0;           // 開機設定的每個洞打幾下
 int value = 0;          // 開機設定時正在輸入的數字
 int done = 0;           // 1 = 開機設定的這一題按了 Enter
 int offMs = 0;          // 每一下斷電之後等幾 ms
@@ -373,7 +376,7 @@ int Assemble(void) {
     return 1;
 }
 
-// 按按鈕（RB0 或 RB2 接 GND）：整個程式從頭開始，重新問洞距和一秒打幾下
+// 按按鈕（RB0 或 RB2 接 GND）：整個程式從頭開始，重新問洞距、一秒打幾下、每個洞打幾下
 void Check_Restart(void) {
     if (PORTBbits.RB0 == 0 || PORTBbits.RB2 == 0) {
         __delay_ms(20);                         // 去彈跳
@@ -550,10 +553,58 @@ void main(void) {
         }
     }
 
+    // ---- 開機設定 3：每個洞打幾下 ----
+    hits = 0;
+    while (hits == 0) {
+        UART_Write_Text("Hits per hole (1-10, Enter = 4): ");
+        LCD_Line(0, "Hits per hole");
+        LCD_Line(1, "Enter = 4");
+        value = 0;
+        digits = 0;
+        done = 0;
+        while (done == 0) {
+            Check_Restart();
+            if (RCSTAbits.OERR == 1) {
+                RCSTAbits.CREN = 0;
+                RCSTAbits.CREN = 1;
+            }
+            if (PIR1bits.RCIF == 1) {
+                c = RCREG;
+                if (c >= '0' && c <= '9' && digits < 2) {
+                    value = value * 10 + (c - '0');
+                    digits++;
+                    UART_Write(c);
+                    sprintf(lcdBuf, "%d hits", value);
+                    LCD_Line(1, lcdBuf);
+                } else if ((c == 8 || c == 127) && digits > 0) {
+                    value = value / 10;
+                    digits--;
+                    UART_Write_Text("\b \b");
+                    sprintf(lcdBuf, "%d hits", value);
+                    LCD_Line(1, lcdBuf);
+                } else if (c == '\r' || c == '\n') {
+                    done = 1;
+                }
+            }
+        }
+        UART_Write_Text("\r\n");
+        if (digits == 0) {
+            hits = DEFAULT_HITS;
+        } else if (value >= 1 && value <= MAX_HITS) {
+            hits = value;
+        } else {
+            UART_Write_Text("Must be 1 to 10.\r\n");
+        }
+        __delay_ms(20);
+        while (PIR1bits.RCIF == 1) {
+            c = RCREG;
+        }
+    }
+
     // 把設定換算成程式要用的數字
     holeSteps = (long)holeMm * CAL_HALFSTEPS / CAL_MM;
     offMs = 1000 / hz - PUNCH_MS;               // 每一下 = 通電 PUNCH_MS + 斷電 offMs
-    sprintf(buf, "Spacing %d mm, %d hits per second.\r\n\r\n", holeMm, hz);
+    sprintf(buf, "Spacing %d mm, %d hits per second, %d hits per hole.\r\n\r\n", holeMm, hz, hits);
     UART_Write_Text(buf);
     UART_Write_Text(PROMPT);
     sprintf(lcdBuf, "Ready %dmm %d/s", holeMm, hz);
@@ -742,8 +793,8 @@ void main(void) {
                 LCD_Line(0, lcdBuf);
                 LCD_Line(1, "Punching...");
 
-                // 打 4 下
-                for (hit = 0; hit < HITS; hit++) {
+                // 打 hits 下（開機時設定）
+                for (hit = 0; hit < hits; hit++) {
                     if (bits[i] == 0) {
                         LATCbits.LATC2 = 1;     // 0 → 電磁鐵 0 通電
                     } else {
