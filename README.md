@@ -1,11 +1,24 @@
 # 紙帶編譯機
 
-這是一台用打孔紙帶傳遞程式的小機器，是微算機課程的期末專題。它由兩顆 PIC18F4520 組成，兩顆之間沒有任何訊號線，程式只靠一條紙帶從一邊傳到另一邊。
+這是一台用打孔紙帶傳遞程式的小機器，是微算機課程的期末專題（第 36 組）。它由兩顆 PIC18F4520 組成，兩顆之間沒有任何訊號線，程式只靠一條紙帶從一邊傳到另一邊。
 
-- **編譯機（PIC #1）**：從電腦的終端機收一行程式，例如 `x=3*(4+5);print x`，把它編譯成 bytecode，再用兩顆電磁鐵把 bytecode 一格一格打在熱感紙帶上。
-- **紙帶電腦（PIC #2）**：用紅外線 LED 和光電晶體讀紙帶上的孔，檢查格式和校驗碼都正確之後才執行，最後把結果顯示在 LCD 上。
+12 月 17 日 demo 時用的是下面這兩個程式：
 
-機構的設計、接線、採買清單和組裝步驟放在另一個網頁：<https://claude.ai/artifact/BDtQAZNsFibZZStt8gnQrv>。這個 repo 放的是程式，以及 3D 列印用的模型檔。
+- **編譯機（PIC #1，[`uart_punch.X/`](uart_punch.X/)）**：從電腦的終端機收一條文字指令，例如 `add 3 5`，把它翻成 12 bit 指令（3 bit 功能碼、8 bit 參數、1 bit 同位檢查），再用兩顆電磁鐵一個 bit 一個孔打在感熱紙帶上，打完自動把紙帶捲過讀取頭。
+- **紙帶電腦（PIC #2，[`pic2_tape12.X/`](pic2_tape12.X/)）**：用紅外線 LED 和光電晶體讀紙帶上的孔，收滿 12 個 bit 後檢查同位，正確才執行（print、servo、led、add、sub、mul、beep、msg），結果顯示在 LCD 上，或轉動伺服馬達、點亮 LED、讓蜂鳴器發聲。
+
+12 bit 指令格式的完整規格在 [`tape12_format.md`](tape12_format.md)。機構的設計、接線、採買清單和組裝步驟放在另一個網頁：<https://claude.ai/artifact/BDtQAZNsFibZZStt8gnQrv>。
+
+repo 裡也保留了我們最初的設計：在 PIC 上把一行程式（例如 `x=3*(4+5);print x`）編譯成 bytecode，加上起始碼、長度和 CRC-8 打在紙帶上（`pic1_compiler.X/`、`pic2_reader.X/`、`common/`）。這套程式在電腦和 MPLAB 模擬器裡測過，但最短的程式也要 136 個孔，以實機的洞距和速度打不完，所以 demo 改用固定 12 bit 的指令。這一頁後半段「舊版設計」說明的是這套程式。
+
+## Demo 版怎麼用
+
+1. 用 MPLAB X 把 `uart_punch.X` 燒進編譯機、`pic2_tape12.X` 燒進紙帶電腦（Make and Program Device）。兩個程式的組態位元都是 `MCLRE = OFF`，燒錄後拔掉燒錄器也會自己執行。板子的 5 V 來自 USB 轉 TTL，PICkit 4 不供電。
+2. 電腦用序列埠終端機連到編譯機，9600 baud、8N1，例如 `picocom -b 9600 /dev/ttyUSB0`。
+3. 編譯機開機後回答三個設定：洞距（預設 90 mm）、一秒打幾下（預設 5）、每個洞打幾下（預設 4），直接按 Enter 用預設值。
+4. 輸入 `add 3 5` 再按 Enter。打 `help` 會列出所有指令。紙帶電腦讀完 12 個孔後，LCD 會顯示 `3+5=8`。
+
+各自的接線和所有可以調的數字，寫在 `uart_punch.X/README.md` 和 `pic2_tape12.X/README.md`。
 
 ## 這個 repo 裡有什麼
 
@@ -13,22 +26,27 @@
 
 | 資料夾 | 類型 | 用途 |
 |---|---|---|
-| [`pic1_compiler.X/`](pic1_compiler.X/) | 正式韌體 | 編譯機的 MPLAB X 專案。收程式、編譯、控制電磁鐵打孔、控制馬達捲紙。 |
-| [`pic2_reader.X/`](pic2_reader.X/) | 正式韌體 | 紙帶電腦的 MPLAB X 專案。讀紙帶、檢查、執行、顯示結果。 |
-| [`common/`](common/) | 正式韌體的共用程式 | 兩顆 PIC 都會用到的程式：編譯器、虛擬機、紙帶格式、解碼器、LCD 和 UART 驅動。 |
+| [`uart_punch.X/`](uart_punch.X/) | **編譯機（demo 用）** | 用電腦終端機輸入文字指令（例如 `add 3 5`，翻成 12 bit 指令）或一串 0 和 1，PIC 自動打在紙帶上，打完自動捲過偵測器。洞距、一秒打幾下、每個洞打幾下在開機時設定。也可以用 `f` 加毫米數只捲紙。捲紙時蜂鳴器會嘟嘟響，I2C LCD 顯示進度。 |
+| [`pic2_tape12.X/`](pic2_tape12.X/) | **紙帶電腦（demo 用）** | 讀 12 bit 指令、檢查同位、執行（print、servo、led、add、sub、mul、beep、msg）。偵測孔的部分沿用隊友的 `pic2_tape4`。 |
+| [`tape12_format.md`](tape12_format.md) | 規格 | 12 bit 紙帶指令格式：3 bit 功能碼、8 bit 參數、1 bit 同位檢查，8 種功能的意思和例子。編譯機和紙帶電腦都照這份寫。 |
+| [`pic2_tape4/`](pic2_tape4/) | 紙帶電腦（隊友寫的第一版） | 讀 4 個 bit，用 LED、LCD 和蜂鳴器顯示。偵測孔的程式（Timer2 中斷、門檻、去彈跳、開機量紙）在實機上調好之後，原封不動搬進 `pic2_tape12.X`。 |
 | [`punch_test.X/`](punch_test.X/) | 硬體測試 | 測試兩顆電磁鐵。每按一下按鈕打一顆，兩顆輪流。 |
 | [`punch_freq_test.X/`](punch_freq_test.X/) | 硬體測試 | 找出電磁鐵最快可以多久打一次。每按一下連打 20 下，間隔一次比一次短。 |
 | [`motor_test.X/`](motor_test.X/) | 硬體測試 | 測試捲收馬達。按一下按鈕，馬達把紙帶捲 10 格。 |
 | [`punch_motor_test.X/`](punch_motor_test.X/) | 硬體測試 | 電磁鐵和馬達都接上、只有一顆按鈕時用。按一下打電磁鐵（兩顆輪流），按兩下馬達捲 10 格。 |
-| [`uart_punch.X/`](uart_punch.X/) | 展示／測試 | 用電腦終端機輸入文字指令（例如 `add 3 5`，翻成 12 bit 指令）或一串 0 和 1，PIC 自動打在紙帶上（每個洞打 4 下），打完自動捲過偵測器。洞距和一秒打幾下在開機時設定。也可以用 `f` 加毫米數只捲紙。捲紙時蜂鳴器會嘟嘟響，I2C LCD 顯示進度。 |
 | [`buzzer_demo.X/`](buzzer_demo.X/) | 硬體測試 | 在真的蜂鳴器上試聽 10 種「嗶」的節奏，挑一種當捲紙音效。終端機打數字選，或按按鈕換下一種。 |
-| [`tape12_format.md`](tape12_format.md) | 規格 | 12 bit 紙帶指令格式：3 bit 功能碼、8 bit 參數、1 bit 同位檢查，8 種功能的意思和例子。編譯機和紙帶電腦都照這份寫。 |
-| [`pic2_tape12.X/`](pic2_tape12.X/) | 紙帶電腦 | 讀 12 bit 指令、檢查同位、執行（print、servo、led、add、sub、mul、beep、msg）。偵測孔的部分沿用隊友的 `pic2_tape4`。 |
-| [`host/`](host/) | 電腦上的測試 | 不需要任何硬體，在電腦上測試編譯器、虛擬機和紙帶格式。 |
-| [`sim/`](sim/) | 模擬器測試 | 在 MPLAB 的模擬器裡跑韌體，檢查腳位上的波形對不對。 |
 | [`3d_print/`](3d_print/) | 3D 列印 | 把打孔針接到電磁鐵推桿上的套筒和試孔板，以及直接套在馬達軸上的捲收軸和它的軸孔試配片。 |
+| [`pic1_compiler.X/`](pic1_compiler.X/) | 舊版設計 | 編譯機的 bytecode 版本。收一行程式、編譯、控制電磁鐵打孔、控制馬達捲紙。沒有在實機上跑過完整流程。 |
+| [`pic2_reader.X/`](pic2_reader.X/) | 舊版設計 | 紙帶電腦的 bytecode 版本。讀紙帶、檢查 CRC、用虛擬機執行、顯示結果。 |
+| [`common/`](common/) | 舊版設計的共用程式 | 兩顆 PIC 都會用到的程式：編譯器、虛擬機、紙帶格式、解碼器、LCD 和 UART 驅動。 |
+| [`host/`](host/) | 電腦上的測試 | 不需要任何硬體，在電腦上測試舊版的編譯器、虛擬機和紙帶格式。 |
+| [`sim/`](sim/) | 模擬器測試 | 在 MPLAB 的模擬器裡跑韌體，檢查腳位上的波形和 UART 輸出對不對。 |
 
-如果你是第一次看這個專案，建議的順序是：先讀這一頁了解整體，再用 `host/` 在電腦上跑一次測試，接著用 `punch_test.X/` 和 `motor_test.X/` 分別確認電磁鐵和馬達會動（兩樣都接上之後，可以改用 `punch_motor_test.X/` 一次測），最後才燒正式韌體。
+如果要在新的硬體上從頭確認，建議先用 `punch_test.X` 和 `motor_test.X` 分別確認電磁鐵和馬達會動（兩樣都接上之後，可以改用 `punch_motor_test.X` 一次測），再燒 demo 用的兩個程式。
+
+# 舊版設計：在 PIC 上編譯 bytecode
+
+以下各節說明的是 `pic1_compiler.X`、`pic2_reader.X`、`common/` 這套最初的設計，不是 demo 用的程式。
 
 ## 程式怎麼分工
 
