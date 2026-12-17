@@ -34,6 +34,7 @@
 //     電阻用 100 到 270 Ω：100 Ω 和紙帶電腦一樣，比較大聲；不要再小，PIC 一支腳最多只能給 25 mA
 //     還想更大聲可以加 NPN 電晶體：RC0 → 1 kΩ → B，E 接 GND，C 接蜂鳴器短腳，蜂鳴器長腳接 5 V
 //   PIC 第 18 腳（RC3，SCL）→ LCD 的 I2C 轉接板的 SCL；第 23 腳（RC4，SDA）→ 轉接板的 SDA；轉接板 VCC 接 5 V、GND 接 GND
+//   按鈕：一腳接 RB2（第 35 腳）或 RB0（第 33 腳），另一腳接 GND。按一下 = 程式從頭開始，重新問洞距和一秒打幾下
 //   USB 轉 TTL、12 V、馬達板的 GND 都要和 PIC 的 GND 接在一起
 //
 // 音效（兩腳有源蜂鳴器，接 RC0，和紙帶電腦用的同一種）：馬達捲紙的時候，每 0.5 秒「嗶」一聲。打孔的時候不響。
@@ -373,6 +374,17 @@ int Assemble(void) {
     return 1;
 }
 
+// 按按鈕（RB0 或 RB2 接 GND）：整個程式從頭開始，重新問洞距和一秒打幾下
+void Check_Restart(void) {
+    if (PORTBbits.RB0 == 0 || PORTBbits.RB2 == 0) {
+        __delay_ms(20);                         // 去彈跳
+        while (PORTBbits.RB0 == 0 || PORTBbits.RB2 == 0);   // 等放開
+        UART_Write_Text("\r\nRestarting...\r\n");
+        __delay_ms(5);                          // 等最後一個字送完
+        asm("RESET");                           // PIC 的重置指令，等於按了 Reset
+    }
+}
+
 void main(void) {
     OSCCON = 0x70;          // 內建振盪器 8 MHz
     ADCON1 = 0x0F;          // 全部的腳都當數位腳
@@ -382,6 +394,8 @@ void main(void) {
     TRISC = 0xF8;           // RC2、RC1 輸出（電磁鐵），RC0 輸出（蜂鳴器）；RC7、RC6 設成 1，交給 UART 控制
     LATD = 0;
     TRISD = 0x0F;           // RD4–RD7 輸出（馬達）
+    TRISB = 0xFF;           // PORTB 輸入（按鈕）
+    INTCON2bits.RBPU = 0;   // 打開 PORTB 內建的上拉電阻，按鈕沒按的時候讀到 1
 
     // UART：9600 baud。BRG16 = 1、BRGH = 1 時 baud = 8 MHz ÷ (4 × (SPBRG + 1))，SPBRG = 207 → 9615
     TXSTAbits.SYNC = 0;     // 非同步模式
@@ -451,6 +465,7 @@ void main(void) {
         digits = 0;
         done = 0;
         while (done == 0) {
+            Check_Restart();
             if (RCSTAbits.OERR == 1) {
                 RCSTAbits.CREN = 0;
                 RCSTAbits.CREN = 1; 
@@ -498,6 +513,7 @@ void main(void) {
         digits = 0;
         done = 0;
         while (done == 0) {
+            Check_Restart();
             if (RCSTAbits.OERR == 1) {
                 RCSTAbits.CREN = 0;
                 RCSTAbits.CREN = 1;
@@ -546,6 +562,7 @@ void main(void) {
     LCD_Line(1, "Type on PC");
 
     while (1) {
+        Check_Restart();
         if (RCSTAbits.OERR == 1) {          // 接收緩衝區滿了（字來得太快），重新打開接收才能繼續收
             RCSTAbits.CREN = 0;
             RCSTAbits.CREN = 1;
