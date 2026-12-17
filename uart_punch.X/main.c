@@ -18,7 +18,7 @@
 // 打孔的時候輸入的字會被丟掉，要等終端機再出現提示才能輸入下一組。
 //
 // 文字指令（12 bit 指令格式，規格見 repo 最上層的 tape12_format.md）：
-//   打 print 65、servo -45、led 165、add 3 5、sub 9 4、mul 7 6、beep 3、msg 0 再按 Enter，
+//   打 print 65、servo 90、led 5、add 3 5、sub 9 4、mul 7 6、beep 3、msg 0 再按 Enter，
 //   編譯機會把它轉成 12 個 bit（3 bit 功能 + 8 bit 參數 + 1 bit 同位檢查）再打孔。打 help 會列出所有指令。
 //
 // 只捲紙、不打孔：先打 f，再打要捲幾毫米（最多 3 位數，1 到 999），按 Enter。
@@ -127,7 +127,7 @@ int doPunch = 0;        // 1 = bits[] 準備好了，開始打孔
 char word[8];           // 指令名稱
 int num[2];             // 指令後面的數字
 int nNum = 0;           // 指令後面有幾個數字
-int negative = 0;       // 1 = 有負數（只有 servo 可以用負數）
+int negative = 0;       // 1 = 有負數（所有指令都不接受負數）
 int op = 0;             // 3 bit 功能碼
 int arg = 0;            // 8 bit 參數
 int parity = 0;
@@ -231,8 +231,8 @@ void LCD_ShowBits(void) {
 void Show_Help(void) {
     UART_Write_Text("\r\nCommands (12 bits = 3-bit function + 8-bit argument + 1 parity bit):\r\n");
     UART_Write_Text("  print N   000  show number N (0-255)\r\n");
-    UART_Write_Text("  servo N   001  turn the servo to N degrees (-90 to 90, 0 = middle)\r\n");
-    UART_Write_Text("  led N     010  LED pattern N (0-255, one LED per bit)\r\n");
+    UART_Write_Text("  servo N   001  turn the servo to N degrees (0-180)\r\n");
+    UART_Write_Text("  led N     010  4 LEDs show N in binary (0-15)\r\n");
     UART_Write_Text("  add A B   011  A+B (A, B = 0-15)\r\n");
     UART_Write_Text("  sub A B   100  A-B (A, B = 0-15)\r\n");
     UART_Write_Text("  mul A B   101  A*B (A, B = 0-15)\r\n");
@@ -310,8 +310,8 @@ int Assemble(void) {
             return 0;
         }
         arg = num[0];
-        if (negative == 1 && strcmp(word, "servo") != 0) {
-            UART_Write_Text("Only servo takes a negative number.\r\n");
+        if (negative == 1) {
+            UART_Write_Text("Numbers must not be negative.\r\n");
             return 0;
         }
         if (strcmp(word, "print") == 0) {
@@ -319,11 +319,10 @@ int Assemble(void) {
             if (arg > 255) { UART_Write_Text("print: N must be 0-255\r\n"); return 0; }
         } else if (strcmp(word, "servo") == 0) {
             op = 1;
-            if (arg < -90 || arg > 90) { UART_Write_Text("servo: N must be -90 to 90\r\n"); return 0; }
-            arg = arg + 90;                 // 紙帶上存 0–180：-90 度 → 0，0 度 → 90，90 度 → 180
+            if (arg > 180) { UART_Write_Text("servo: N must be 0-180\r\n"); return 0; }
         } else if (strcmp(word, "led") == 0) {
             op = 2;
-            if (arg > 255) { UART_Write_Text("led: N must be 0-255\r\n"); return 0; }
+            if (arg > 15) { UART_Write_Text("led: N must be 0-15 (4 LEDs = 4 bits)\r\n"); return 0; }
         } else if (strcmp(word, "beep") == 0) {
             op = 6;
             if (arg < 1 || arg > 10) { UART_Write_Text("beep: N must be 1-10\r\n"); return 0; }
