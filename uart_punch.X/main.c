@@ -55,7 +55,7 @@
 #pragma config CCP2MX = PORTC
 #pragma config PBADEN = OFF     // PORTB 一開機就是數位腳
 #pragma config LPT1OSC = OFF
-#pragma config MCLRE = ON
+#pragma config MCLRE = OFF     // 和隊友 pic2_tape4 一樣：MCLR 腳不當重置腳，燒錄後不用 Debug 也會自己開始跑
 #pragma config STVREN = ON
 #pragma config LVP = OFF
 #pragma config XINST = OFF
@@ -453,7 +453,7 @@ void main(void) {
         while (done == 0) {
             if (RCSTAbits.OERR == 1) {
                 RCSTAbits.CREN = 0;
-                RCSTAbits.CREN = 1;
+                RCSTAbits.CREN = 1; 
             }
             if (PIR1bits.RCIF == 1) {
                 c = RCREG;
