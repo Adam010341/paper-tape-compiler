@@ -25,9 +25,7 @@
 
 | 資料夾 | 說明 |
 |---|---|
-| [`pic2_tape4`](pic2_tape4/) | 紙帶電腦的第一版，讀 4 個 bit；偵測孔的程式後來沿用到 `pic2_tape12.X` |
 | [`punch_test.X`](punch_test.X/)、[`punch_freq_test.X`](punch_freq_test.X/) | 電磁鐵的測試程式 |
 | [`motor_test.X`](motor_test.X/)、[`punch_motor_test.X`](punch_motor_test.X/) | 捲收馬達，以及電磁鐵加馬達的測試程式 |
 | [`buzzer_demo.X`](buzzer_demo.X/) | 試聽幾種蜂鳴器節奏 |
 | [`3d_print`](3d_print/) | 打孔針套筒、試孔板和捲收軸的 3D 列印檔 |
-| [`pic1_compiler.X`](pic1_compiler.X/)、[`pic2_reader.X`](pic2_reader.X/)、[`common`](common/)、[`host`](host/)、[`sim`](sim/) | 舊版設計：在 PIC 上把一小段程式編譯成 bytecode 再打孔。因為一段程式需要上百個孔，demo 改用固定 12 bit 的指令 |

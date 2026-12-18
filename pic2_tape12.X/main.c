@@ -1,6 +1,6 @@
 // 紙帶電腦：讀 12 bit 指令、檢查同位、解碼、執行（格式見 repo 最上層的 tape12_format.md）
 //
-// 偵測孔的部分（Timer2 每 1 ms 讀兩路感測器、門檻、去彈跳、開機量紙）原封不動沿用隊友的 pic2_tape4，
+// 偵測孔的部分（Timer2 每 1 ms 讀兩路感測器、門檻、去彈跳、開機量紙）原封不動沿用隊友寫的第一版，
 // 已經在實機上測過，這裡沒有改任何數字。改的是讀到 bit 之後的事：
 //   1. 收滿 12 個 bit：前 3 個是功能碼，中間 8 個是參數，最後 1 個是同位檢查
 //   2. 12 個 bit 裡 1 的個數要是偶數，不是的話顯示 PARITY ERROR、響警告聲，不執行
@@ -8,12 +8,12 @@
 //   4. 讀到一半，超過 BIT_TIMEOUT_MS 沒有新的孔，就放棄這一條（LCD 顯示 INCOMPLETE）
 //
 // 接線：
-//   讀取頭：0 軌接收管 → RA0（AN0），1 軌接收管 → RA1（AN1）（和 pic2_tape4 一樣）
+//   讀取頭：0 軌接收管 → RA0（AN0），1 軌接收管 → RA1（AN1）（和第一版一樣）
 //   LCD 1602：RS → RE0（第 8 腳），E → RE1（第 9 腳），D4–D7 → RA2–RA5（第 4–7 腳），RW 接 GND
 //   蜂鳴器（有源，兩腳）：RC2（第 17 腳）→ 100 Ω → 長腳，短腳接 GND
 //   伺服馬達 SG90：橘色訊號線 → RC1（第 16 腳），紅色接 5 V，棕色接 GND
 //   4 顆 LED：RD0–RD3（第 19–22 腳）各串 330 Ω–1 kΩ 到 GND
-//   RD4、RD5：0 軌、1 軌「現在有孔」的指示燈（可不接，和 pic2_tape4 一樣）
+//   RD4、RD5：0 軌、1 軌「現在有孔」的指示燈（可不接，和第一版一樣）
 //   按鈕：RB0 或 RB2 接 GND，按一下 = 重新量紙、清掉讀到一半的指令
 //   UART：TX（RC6，第 25 腳）→ USB 轉 TTL 的 RXD，9600 8N1，印出每個 bit 和執行結果
 //
@@ -43,7 +43,7 @@
 #include <string.h>
 #define _XTAL_FREQ 8000000
 
-// ======== 偵測孔的參數（和 pic2_tape4 一樣，已經實測過）========
+// ======== 偵測孔的參數（和第一版一樣，已經實測過）========
 #define ENTER_PCT  60   // 電壓低於紙的 60% 算「可能是孔」
 #define LEAVE_PCT  80   // 電壓回到紙的 80% 以上算「孔結束了」
 #define IN_MS       3   // 連續幾 ms 低於門檻才算進入孔
@@ -79,7 +79,7 @@ const char *const msgs[8] = {
     "HAVE A NICE DAY"
 };
 
-// ---- 中斷和主程式共用的變數（和 pic2_tape4 一樣）----
+// ---- 中斷和主程式共用的變數（和第一版一樣）----
 volatile unsigned int  raw[2];              // 最新一次的 ADC 值
 volatile unsigned int  holes[2];            // 兩軌各看到幾個孔
 volatile unsigned char inHole[2];           // 1 = 現在正在孔上
@@ -132,7 +132,7 @@ void putch(char c) {
     TXREG = c;
 }
 
-// ======== LCD1602，4 位元模式（和 pic2_tape4 一樣）========
+// ======== LCD1602，4 位元模式（和第一版一樣）========
 #define LCD_RS LATEbits.LATE0
 #define LCD_E  LATEbits.LATE1
 
@@ -172,7 +172,7 @@ void lcdShowVolts(void) {
     lcdLine(1, buf);
 }
 
-// ======== 判斷有沒有孔（和 pic2_tape4 一樣）：剛進入一個孔時回傳 1 ========
+// ======== 判斷有沒有孔（和第一版一樣）：剛進入一個孔時回傳 1 ========
 unsigned char step(unsigned char k, unsigned int v) {
     if (!inHole[k]) {
         if (v < enterT[k]) {
@@ -214,7 +214,7 @@ void pushBit(unsigned char v) {
     if (BEEP) playSound(v ? SND_BIT1 : SND_BIT0);
 }
 
-// ======== Timer2 中斷，每 1 ms 一次（和 pic2_tape4 一樣）========
+// ======== Timer2 中斷，每 1 ms 一次（和第一版一樣）========
 void __interrupt() isr(void) {
     unsigned char k;
     unsigned int v;
@@ -251,7 +251,7 @@ unsigned int get16(volatile unsigned int *p) {
     return v;
 }
 
-// 開機和按按鈕時量紙的電壓（和 pic2_tape4 一樣，只拿掉 4 個 bit 的 LED 部分）
+// 開機和按按鈕時量紙的電壓（和第一版一樣，只拿掉 4 個 bit 的 LED 部分）
 void measurePaper(void) {
     unsigned long s0 = 0, s1 = 0;
     unsigned char k;
@@ -511,7 +511,7 @@ void main(void) {
             __delay_ms(30);
             while (!PORTBbits.RB0 || !PORTBbits.RB2) { }
             printf("\r\n(reset: re-measure paper)\r\n");
-            PIE1bits.TMR2IE = 0;            // 先停中斷，嗶兩聲讓人知道按到了（和隊友 pic2_tape4 一樣）
+            PIE1bits.TMR2IE = 0;            // 先停中斷，嗶兩聲讓人知道按到了（和隊友寫的第一版一樣）
             snd = 0;
             LATCbits.LATC2 = 1; __delay_ms(60); LATCbits.LATC2 = 0;
             __delay_ms(60);
